@@ -1,0 +1,123 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #f8f8f6;
+  --bg-secondary: #f2f2ef;
+  --bg-card: #ffffff;
+  --border-color: #e8e8e5;
+  --text-primary: #171717;
+  --text-secondary: #737373;
+  --accent-primary: #635bff;
+  --accent-hover: #5249f5;
+  --accent-soft: rgba(99, 91, 255, 0.1);
+  --success: #16a34a;
+  --warning: #d97706;
+  --error: #dc2626;
+  --shadow-card: 0 1px 2px rgba(23, 23, 23, 0.04), 0 4px 12px rgba(23, 23, 23, 0.03);
+  --shadow-elevated: 0 4px 16px rgba(23, 23, 23, 0.06), 0 1px 3px rgba(23, 23, 23, 0.04);
+}
+
+html.dark {
+  --bg-primary: #0b0d12;
+  --bg-secondary: #11141c;
+  --bg-card: #161a24;
+  --border-color: #242938;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --accent-primary: #7c74ff;
+  --accent-hover: #6c63ff;
+  --accent-soft: rgba(124, 116, 255, 0.14);
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --error: #ef4444;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-elevated: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+body {
+  background-color: #fafaf8;
+  background-image:
+    linear-gradient(to right, rgba(0, 0, 0, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.045) 1px, transparent 1px);
+  background-size: 40px 40px;
+  background-attachment: fixed;
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), "Inter", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+@media (max-width: 640px) {
+  body {
+    background-size: 28px 28px;
+  }
+}
+
+html.dark body {
+  background-color: #0b0d12;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+}
+
+code,
+pre {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.jp-card {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-card);
+  transition: box-shadow 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.jp-card-hover:hover {
+  box-shadow: var(--shadow-elevated);
+  border-color: color-mix(in srgb, var(--accent-primary) 35%, var(--border-color));
+  transform: translateY(-1px);
+}
+
+.jp-btn-primary {
+  background-color: var(--accent-primary);
+  color: #ffffff;
+  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+}
+
+.jp-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.jp-btn-primary:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.jp-fade-in {
+  animation: fadeIn 0.22s ease-out;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(115, 115, 115, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(115, 115, 115, 0.45);
+}
