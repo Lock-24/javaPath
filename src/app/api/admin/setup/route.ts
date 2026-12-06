@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
-import { getDb } from "@/lib/db";
+import { dbGet, dbRun } from "@/lib/db";
 import {
   SESSION_COOKIE_NAME,
   createSession,
@@ -13,16 +13,12 @@ import {
 } from "@/lib/auth";
 
 export async function GET() {
-  const hasAdmin = hasAnyAdminAccount();
+  const hasAdmin = await hasAnyAdminAccount();
   return NextResponse.json({ hasAdmin });
 }
 
-/**
- * One-time initial Admin setup endpoint.
- * Permanently locks once at least one ADMIN account exists in the database.
- */
 export async function POST(req: NextRequest) {
-  if (hasAnyAdminAccount()) {
+  if (await hasAnyAdminAccount()) {
     return NextResponse.json(
       { error: "Initial admin setup is already complete. Sign in as an existing admin." },
       { status: 403 }
@@ -52,10 +48,11 @@ export async function POST(req: NextRequest) {
     const pErr = validatePasswordStrength(password);
     if (pErr) return NextResponse.json({ error: pErr }, { status: 400 });
 
-    const db = getDb();
-    const dup = db
-      .prepare("SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?")
-      .get(username, email);
+    const dup = await dbGet(
+      "SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?",
+      username,
+      email
+    );
     if (dup) {
       return NextResponse.json(
         { error: "Username or email already belongs to an existing account." },
@@ -64,17 +61,25 @@ export async function POST(req: NextRequest) {
     }
 
     const adminId = crypto.randomUUID();
-    db.prepare(
+    await dbRun(
       `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme)
-       VALUES (?, ?, ?, ?, ?, 'ADMIN', 'ACTIVE', 'GUIDED', 'light')`
-    ).run(adminId, name, username, email, hashPassword(password));
+       VALUES (?, ?, ?, ?, ?, 'ADMIN', 'ACTIVE', 'GUIDED', 'light')`,
+      adminId,
+      name,
+      username,
+      email,
+      hashPassword(password)
+    );
 
-    logPlatformActivity(adminId, "INITIAL_ADMIN_CREATED", `Initial admin created: ${username}`);
+    await logPlatformActivity(adminId, "INITIAL_ADMIN_CREATED", `Initial admin created: ${username}`);
 
     const isTabClient = req.headers.get("x-javapath-tab-client") === "1";
-    const { token, maxAgeSeconds } = createSession(adminId, true);
-    const row = db.prepare("SELECT * FROM users WHERE id = ?").get(adminId) as Record<string, unknown>;
-    const res = NextResponse.json({ user: mapUserRow(row), sessionToken: token }, { status: 201 });
+    const { token, maxAgeSeconds } = await createSession(adminId, true);
+    const row = await dbGet<Record<string, unknown>>("SELECT * FROM users WHERE id = ?", adminId);
+    const res = NextResponse.json(
+      { user: mapUserRow(row as Record<string, unknown>), sessionToken: token },
+      { status: 201 }
+    );
     if (!isTabClient) {
       res.cookies.set(SESSION_COOKIE_NAME, token, {
         httpOnly: true,

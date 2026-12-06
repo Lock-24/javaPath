@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { dbGet, dbRun } from "@/lib/db";
 import { getLessonById } from "@/data/lessons";
 import { getQuestionById } from "@/data/questions";
 import { awardXpAndActivity } from "@/lib/progress";
@@ -50,25 +50,16 @@ export async function POST(req: NextRequest) {
   const body = (await req.json()) as { events?: SyncEventInput[] };
   const events = Array.isArray(body.events) ? body.events : [];
 
-  const db = getDb();
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS synced_client_events (
-      client_event_id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      synced_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
-
   const syncedIds: string[] = [];
   const skippedDuplicates: string[] = [];
 
   for (const ev of events) {
     if (!ev.clientEventId) continue;
 
-    // Prevent duplicate submissions across retries
-    const already = db
-      .prepare("SELECT 1 FROM synced_client_events WHERE client_event_id = ?")
-      .get(ev.clientEventId);
+    const already = await dbGet(
+      "SELECT 1 as ok FROM synced_client_events WHERE client_event_id = ?",
+      ev.clientEventId
+    );
 
     if (already) {
       skippedDuplicates.push(ev.clientEventId);
@@ -81,20 +72,33 @@ export async function POST(req: NextRequest) {
       const completed = Boolean(ev.payload.completed);
       const lesson = getLessonById(lessonId);
       if (lesson) {
-        const existing = db
-          .prepare("SELECT completed FROM lesson_progress WHERE user_id = ? AND lesson_id = ?")
-          .get(user.id, lesson.id) as { completed: number } | undefined;
+        const existing = await dbGet<{ completed: number }>(
+          "SELECT completed FROM lesson_progress WHERE user_id = ? AND lesson_id = ?",
+          user.id,
+          lesson.id
+        );
 
         const wasCompleted = Boolean(existing?.completed);
-        db.prepare(
+        const completedAt = completed ? new Date().toISOString() : null;
+
+        await dbRun(
           `INSERT INTO lesson_progress (user_id, lesson_id, module_id, topic_id, completed, completed_at, time_spent_seconds)
-           VALUES (?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, 300)
+           VALUES (?, ?, ?, ?, ?, ?, 300)
            ON CONFLICT(user_id, lesson_id) DO UPDATE SET
-             completed = MAX(lesson_progress.completed, excluded.completed)`
-        ).run(user.id, lesson.id, lesson.moduleId, lesson.topicId, completed ? 1 : 0, completed ? 1 : 0);
+             completed = CASE WHEN lesson_progress.completed = 1 OR excluded.completed = 1 THEN 1 ELSE 0 END`,
+          user.id,
+          lesson.id,
+          lesson.moduleId,
+          lesson.topicId,
+          completed ? 1 : 0,
+          completedAt
+        );
 
         if (completed && !wasCompleted) {
-          awardXpAndActivity(user.id, 25, { completedLesson: true, minutes: lesson.estimatedMinutes });
+          await awardXpAndActivity(user.id, 25, {
+            completedLesson: true,
+            minutes: lesson.estimatedMinutes,
+          });
         }
       }
     } else if (ev.type === "QUESTION_ATTEMPT") {
@@ -102,14 +106,15 @@ export async function POST(req: NextRequest) {
       if (q) {
         const isCorrect = Boolean(ev.payload.isCorrect);
         const alreadySolved = Boolean(
-          db
-            .prepare("SELECT 1 FROM question_attempts WHERE user_id = ? AND question_id = ? AND is_correct = 1 LIMIT 1")
-            .get(user.id, q.id)
+          await dbGet(
+            "SELECT 1 as ok FROM question_attempts WHERE user_id = ? AND question_id = ? AND is_correct = 1 LIMIT 1",
+            user.id,
+            q.id
+          )
         );
-        db.prepare(
+        await dbRun(
           `INSERT INTO question_attempts (id, user_id, question_id, module_id, topic_id, difficulty, mode, is_correct, hints_used, submitted_answer)
-           VALUES (?, ?, ?, ?, ?, ?, 'PRACTICE', ?, ?, ?)`
-        ).run(
+           VALUES (?, ?, ?, ?, ?, ?, 'PRACTICE', ?, ?, ?)`,
           crypto.randomUUID(),
           user.id,
           q.id,
@@ -121,12 +126,16 @@ export async function POST(req: NextRequest) {
           String(ev.payload.submittedAnswer ?? "")
         );
         if (isCorrect && !alreadySolved) {
-          awardXpAndActivity(user.id, Math.max(5, q.xpReward), { solvedQuestion: true, minutes: 2 });
+          await awardXpAndActivity(user.id, Math.max(5, q.xpReward), {
+            solvedQuestion: true,
+            minutes: 2,
+          });
         }
       }
     }
 
-    db.prepare("INSERT INTO synced_client_events (client_event_id, user_id) VALUES (?, ?)").run(
+    await dbRun(
+      "INSERT INTO synced_client_events (client_event_id, user_id) VALUES (?, ?) ON CONFLICT (client_event_id) DO NOTHING",
       ev.clientEventId,
       user.id
     );

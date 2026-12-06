@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
-import { getDb } from "@/lib/db";
+import { dbAll, dbGet, dbRun } from "@/lib/db";
 import {
   getStrictAuthenticatedUser,
   logPlatformActivity,
@@ -10,38 +10,49 @@ import { CURRICULUM_MODULES } from "@/data/curriculum";
 import { ALL_LESSONS } from "@/data/lessons";
 import { ALL_QUESTIONS } from "@/data/questions";
 
-function ensureBuiltinContentSeeded() {
-  const db = getDb();
-  const modCount = (db.prepare("SELECT COUNT(*) as c FROM managed_modules").get() as { c: number }).c;
-  if (modCount === 0) {
-    const ins = db.prepare(
-      `INSERT OR IGNORE INTO managed_modules (id, number, title, description, estimated_hours, published, is_builtin)
-       VALUES (?, ?, ?, ?, ?, 1, 1)`
-    );
+async function ensureBuiltinContentSeeded() {
+  const modRow = await dbGet<{ c: number | string }>("SELECT COUNT(*) as c FROM managed_modules");
+  if (Number(modRow?.c || 0) === 0) {
     for (const m of CURRICULUM_MODULES) {
-      ins.run(m.id, m.number, m.title, m.description, m.estimatedHours);
+      await dbRun(
+        `INSERT INTO managed_modules (id, number, title, description, estimated_hours, published, is_builtin)
+         VALUES (?, ?, ?, ?, ?, 1, 1)
+         ON CONFLICT (id) DO NOTHING`,
+        m.id,
+        m.number,
+        m.title,
+        m.description,
+        m.estimatedHours
+      );
     }
   }
 
-  const lesCount = (db.prepare("SELECT COUNT(*) as c FROM managed_lessons").get() as { c: number }).c;
-  if (lesCount === 0) {
-    const ins = db.prepare(
-      `INSERT OR IGNORE INTO managed_lessons (id, module_id, topic_id, title, difficulty, introduction, simple_explanation, syntax, published, is_builtin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`
-    );
+  const lesRow = await dbGet<{ c: number | string }>("SELECT COUNT(*) as c FROM managed_lessons");
+  if (Number(lesRow?.c || 0) === 0) {
     for (const l of ALL_LESSONS) {
-      ins.run(l.id, l.moduleId, l.topicId, l.title, l.difficulty, l.introduction, l.simpleExplanation, l.syntax);
+      await dbRun(
+        `INSERT INTO managed_lessons (id, module_id, topic_id, title, difficulty, introduction, simple_explanation, syntax, published, is_builtin)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+         ON CONFLICT (id) DO NOTHING`,
+        l.id,
+        l.moduleId,
+        l.topicId,
+        l.title,
+        l.difficulty,
+        l.introduction,
+        l.simpleExplanation,
+        l.syntax
+      );
     }
   }
 
-  const qCount = (db.prepare("SELECT COUNT(*) as c FROM managed_questions").get() as { c: number }).c;
-  if (qCount === 0) {
-    const ins = db.prepare(
-      `INSERT OR IGNORE INTO managed_questions (id, module_id, topic_id, difficulty, format, title, description, starter_code, sample_input, sample_output, xp_reward, published, is_builtin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`
-    );
+  const qRow = await dbGet<{ c: number | string }>("SELECT COUNT(*) as c FROM managed_questions");
+  if (Number(qRow?.c || 0) === 0) {
     for (const q of ALL_QUESTIONS) {
-      ins.run(
+      await dbRun(
+        `INSERT INTO managed_questions (id, module_id, topic_id, difficulty, format, title, description, starter_code, sample_input, sample_output, xp_reward, published, is_builtin)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)
+         ON CONFLICT (id) DO NOTHING`,
         q.id,
         q.moduleId,
         q.topicId,
@@ -64,12 +75,11 @@ export async function GET() {
   const admin = await requireAdminUser();
   if (!admin) return NextResponse.json({ error: "Forbidden: Admin privileges required." }, { status: 403 });
 
-  ensureBuiltinContentSeeded();
-  const db = getDb();
+  await ensureBuiltinContentSeeded();
 
-  const modules = db.prepare("SELECT * FROM managed_modules ORDER BY number ASC").all();
-  const lessons = db.prepare("SELECT * FROM managed_lessons ORDER BY module_id ASC, id ASC").all();
-  const questions = db.prepare("SELECT * FROM managed_questions ORDER BY module_id ASC, id ASC").all();
+  const modules = await dbAll("SELECT * FROM managed_modules ORDER BY number ASC");
+  const lessons = await dbAll("SELECT * FROM managed_lessons ORDER BY module_id ASC, id ASC");
+  const questions = await dbAll("SELECT * FROM managed_questions ORDER BY module_id ASC, id ASC");
 
   return NextResponse.json({ modules, lessons, questions });
 }
@@ -80,8 +90,7 @@ export async function POST(req: NextRequest) {
   const admin = await requireAdminUser();
   if (!admin) return NextResponse.json({ error: "Forbidden: Admin privileges required." }, { status: 403 });
 
-  ensureBuiltinContentSeeded();
-  const db = getDb();
+  await ensureBuiltinContentSeeded();
   const body = (await req.json()) as {
     entity: "MODULE" | "LESSON" | "QUESTION";
     data: Record<string, unknown>;
@@ -89,28 +98,28 @@ export async function POST(req: NextRequest) {
 
   if (body.entity === "MODULE") {
     const id = `mod-custom-${crypto.randomUUID().slice(0, 8)}`;
-    const maxNum = (db.prepare("SELECT COALESCE(MAX(number), 14) as m FROM managed_modules").get() as { m: number }).m;
-    db.prepare(
+    const maxRow = await dbGet<{ m: number | string }>(
+      "SELECT COALESCE(MAX(number), 14) as m FROM managed_modules"
+    );
+    await dbRun(
       `INSERT INTO managed_modules (id, number, title, description, estimated_hours, published, is_builtin, created_by)
-       VALUES (?, ?, ?, ?, ?, 1, 0, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, 1, 0, ?)`,
       id,
-      Number(body.data.number || maxNum + 1),
+      Number(body.data.number || Number(maxRow?.m || 14) + 1),
       String(body.data.title || "Untitled Module"),
       String(body.data.description || ""),
       Number(body.data.estimatedHours || 2.0),
       admin.id
     );
-    logPlatformActivity(admin.id, "ADMIN_CREATED_MODULE", `Created module: ${body.data.title}`);
+    await logPlatformActivity(admin.id, "ADMIN_CREATED_MODULE", `Created module: ${body.data.title}`);
     return NextResponse.json({ ok: true, id }, { status: 201 });
   }
 
   if (body.entity === "LESSON") {
     const id = `lesson-custom-${crypto.randomUUID().slice(0, 8)}`;
-    db.prepare(
+    await dbRun(
       `INSERT INTO managed_lessons (id, module_id, topic_id, title, difficulty, introduction, simple_explanation, syntax, published, is_builtin, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
       id,
       String(body.data.moduleId || "mod-01"),
       String(body.data.topicId || "custom-topic"),
@@ -121,16 +130,15 @@ export async function POST(req: NextRequest) {
       String(body.data.syntax || ""),
       admin.id
     );
-    logPlatformActivity(admin.id, "ADMIN_CREATED_LESSON", `Created lesson: ${body.data.title}`);
+    await logPlatformActivity(admin.id, "ADMIN_CREATED_LESSON", `Created lesson: ${body.data.title}`);
     return NextResponse.json({ ok: true, id }, { status: 201 });
   }
 
   if (body.entity === "QUESTION") {
     const id = `q-custom-${crypto.randomUUID().slice(0, 8)}`;
-    db.prepare(
+    await dbRun(
       `INSERT INTO managed_questions (id, module_id, topic_id, difficulty, format, title, description, starter_code, sample_input, sample_output, xp_reward, published, is_builtin, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)`,
       id,
       String(body.data.moduleId || "mod-01"),
       String(body.data.topicId || "custom-topic"),
@@ -144,7 +152,7 @@ export async function POST(req: NextRequest) {
       Number(body.data.xpReward || 25),
       admin.id
     );
-    logPlatformActivity(admin.id, "ADMIN_CREATED_QUESTION", `Created exercise: ${body.data.title}`);
+    await logPlatformActivity(admin.id, "ADMIN_CREATED_QUESTION", `Created exercise: ${body.data.title}`);
     return NextResponse.json({ ok: true, id }, { status: 201 });
   }
 
@@ -157,8 +165,7 @@ export async function PATCH(req: NextRequest) {
   const admin = await requireAdminUser();
   if (!admin) return NextResponse.json({ error: "Forbidden: Admin privileges required." }, { status: 403 });
 
-  ensureBuiltinContentSeeded();
-  const db = getDb();
+  await ensureBuiltinContentSeeded();
   const body = (await req.json()) as {
     entity: "MODULE" | "LESSON" | "QUESTION";
     id: string;
@@ -172,47 +179,50 @@ export async function PATCH(req: NextRequest) {
 
   if (body.entity === "MODULE") {
     if (body.published !== undefined) {
-      db.prepare("UPDATE managed_modules SET published = ? WHERE id = ?").run(body.published ? 1 : 0, body.id);
+      await dbRun("UPDATE managed_modules SET published = ? WHERE id = ?", body.published ? 1 : 0, body.id);
     }
     if (body.title !== undefined) {
-      db.prepare("UPDATE managed_modules SET title = ?, description = COALESCE(?, description) WHERE id = ?").run(
+      await dbRun(
+        "UPDATE managed_modules SET title = ?, description = COALESCE(?, description) WHERE id = ?",
         body.title,
         body.description ?? null,
         body.id
       );
     }
-    logPlatformActivity(admin.id, "ADMIN_UPDATED_MODULE", `Updated module ${body.id}`);
+    await logPlatformActivity(admin.id, "ADMIN_UPDATED_MODULE", `Updated module ${body.id}`);
     return NextResponse.json({ ok: true });
   }
 
   if (body.entity === "LESSON") {
     if (body.published !== undefined) {
-      db.prepare("UPDATE managed_lessons SET published = ? WHERE id = ?").run(body.published ? 1 : 0, body.id);
+      await dbRun("UPDATE managed_lessons SET published = ? WHERE id = ?", body.published ? 1 : 0, body.id);
     }
     if (body.title !== undefined) {
-      db.prepare("UPDATE managed_lessons SET title = ?, difficulty = COALESCE(?, difficulty) WHERE id = ?").run(
+      await dbRun(
+        "UPDATE managed_lessons SET title = ?, difficulty = COALESCE(?, difficulty) WHERE id = ?",
         body.title,
         body.difficulty ?? null,
         body.id
       );
     }
-    logPlatformActivity(admin.id, "ADMIN_UPDATED_LESSON", `Updated lesson ${body.id}`);
+    await logPlatformActivity(admin.id, "ADMIN_UPDATED_LESSON", `Updated lesson ${body.id}`);
     return NextResponse.json({ ok: true });
   }
 
   if (body.entity === "QUESTION") {
     if (body.published !== undefined) {
-      db.prepare("UPDATE managed_questions SET published = ? WHERE id = ?").run(body.published ? 1 : 0, body.id);
+      await dbRun("UPDATE managed_questions SET published = ? WHERE id = ?", body.published ? 1 : 0, body.id);
     }
     if (body.title !== undefined) {
-      db.prepare("UPDATE managed_questions SET title = ?, description = COALESCE(?, description), difficulty = COALESCE(?, difficulty) WHERE id = ?").run(
+      await dbRun(
+        "UPDATE managed_questions SET title = ?, description = COALESCE(?, description), difficulty = COALESCE(?, difficulty) WHERE id = ?",
         body.title,
         body.description ?? null,
         body.difficulty ?? null,
         body.id
       );
     }
-    logPlatformActivity(admin.id, "ADMIN_UPDATED_QUESTION", `Updated question ${body.id}`);
+    await logPlatformActivity(admin.id, "ADMIN_UPDATED_QUESTION", `Updated question ${body.id}`);
     return NextResponse.json({ ok: true });
   }
 
@@ -229,7 +239,6 @@ export async function DELETE(req: NextRequest) {
   const id = req.nextUrl.searchParams.get("id");
   if (!entity || !id) return NextResponse.json({ error: "entity and id required" }, { status: 400 });
 
-  const db = getDb();
   const table =
     entity === "MODULE"
       ? "managed_modules"
@@ -240,7 +249,7 @@ export async function DELETE(req: NextRequest) {
           : null;
   if (!table) return NextResponse.json({ error: "Invalid entity" }, { status: 400 });
 
-  db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id);
-  logPlatformActivity(admin.id, `ADMIN_DELETED_${entity}`, `Deleted ${entity.toLowerCase()} ${id}`);
+  await dbRun(`DELETE FROM ${table} WHERE id = ?`, id);
+  await logPlatformActivity(admin.id, `ADMIN_DELETED_${entity}`, `Deleted ${entity.toLowerCase()} ${id}`);
   return NextResponse.json({ ok: true });
 }

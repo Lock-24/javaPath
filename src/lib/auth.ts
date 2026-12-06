@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { cookies, headers } from "next/headers";
-import { getDb } from "./db";
+import { dbGet, dbRun } from "./db";
 import { mirrorToSupabaseTable } from "./supabase-admin";
 import type { AccountStatus, UserProfile, UserRole } from "@/types";
 
@@ -34,17 +34,20 @@ export function validatePasswordStrength(password: string): string | null {
   return null;
 }
 
-export function logPlatformActivity(
+export async function logPlatformActivity(
   userId: string | null,
   action: string,
   details?: string
-): void {
+): Promise<void> {
   try {
-    const db = getDb();
     const id = crypto.randomUUID();
-    db.prepare(
-      `INSERT INTO platform_activity (id, user_id, action, details) VALUES (?, ?, ?, ?)`
-    ).run(id, userId, action, details ?? null);
+    await dbRun(
+      `INSERT INTO platform_activity (id, user_id, action, details) VALUES (?, ?, ?, ?)`,
+      id,
+      userId,
+      action,
+      details ?? null
+    );
 
     mirrorToSupabaseTable("platform_activity", {
       id,
@@ -57,62 +60,80 @@ export function logPlatformActivity(
   }
 }
 
-export function ensureDemoUser(): UserProfile {
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT * FROM users WHERE id = ?")
-    .get(DEMO_USER_ID) as Record<string, unknown> | undefined;
+export async function ensureDemoUser(): Promise<UserProfile> {
+  const existing = await dbGet<Record<string, unknown>>(
+    "SELECT * FROM users WHERE id = ?",
+    DEMO_USER_ID
+  );
 
   if (!existing) {
     const hash = hashPassword("javapath123");
-    db.prepare(
+    await dbRun(
       `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme, xp, streak, longest_streak, weekly_goal)
-       VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 'GUIDED', 'light', 0, 0, 0, 25)`
-    ).run(DEMO_USER_ID, "Alex (Learner)", "alex_learner", "demo@javapath.dev", hash);
+       VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 'GUIDED', 'light', 0, 0, 0, 25)
+       ON CONFLICT (id) DO NOTHING`,
+      DEMO_USER_ID,
+      "Alex (Learner)",
+      "alex_learner",
+      "demo@javapath.dev",
+      hash
+    );
   }
 
-  return mapUserRow(
-    db.prepare("SELECT * FROM users WHERE id = ?").get(DEMO_USER_ID) as Record<string, unknown>
+  const row = await dbGet<Record<string, unknown>>(
+    "SELECT * FROM users WHERE id = ?",
+    DEMO_USER_ID
   );
+  return mapUserRow(row as Record<string, unknown>);
 }
 
-export function ensureEnvAdminIfConfigured(): void {
+export async function ensureEnvAdminIfConfigured(): Promise<void> {
   const username = process.env.ADMIN_USERNAME?.trim().toLowerCase();
   const password = process.env.ADMIN_PASSWORD;
   const email = (process.env.ADMIN_EMAIL?.trim() || `${username}@javapath.local`).toLowerCase();
   if (!username || !password) return;
 
-  const db = getDb();
-  const existing = db
-    .prepare("SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?")
-    .get(username, email);
+  const existing = await dbGet(
+    "SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?",
+    username,
+    email
+  );
   if (existing) return;
 
   const id = crypto.randomUUID();
-  db.prepare(
+  await dbRun(
     `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme)
-     VALUES (?, 'Platform Admin', ?, ?, ?, 'ADMIN', 'ACTIVE', 'GUIDED', 'light')`
-  ).run(id, username, email, hashPassword(password));
-  logPlatformActivity(id, "ADMIN_PROVISIONED", `Admin account ${username} provisioned from server environment.`);
+     VALUES (?, 'Platform Admin', ?, ?, ?, 'ADMIN', 'ACTIVE', 'GUIDED', 'light')`,
+    id,
+    username,
+    email,
+    hashPassword(password)
+  );
+  await logPlatformActivity(id, "ADMIN_PROVISIONED", `Admin account ${username} provisioned from server environment.`);
 }
 
-export function hasAnyAdminAccount(): boolean {
-  ensureEnvAdminIfConfigured();
-  const db = getDb();
-  const row = db.prepare("SELECT 1 FROM users WHERE role = 'ADMIN' LIMIT 1").get();
+export async function hasAnyAdminAccount(): Promise<boolean> {
+  await ensureEnvAdminIfConfigured();
+  const row = await dbGet("SELECT 1 as ok FROM users WHERE role = 'ADMIN' LIMIT 1");
   return Boolean(row);
 }
 
-export function createSession(userId: string, remember = true): { token: string; maxAgeSeconds: number } {
-  const db = getDb();
+export async function createSession(
+  userId: string,
+  remember = true
+): Promise<{ token: string; maxAgeSeconds: number }> {
   const token = crypto.randomBytes(32).toString("hex");
   const id = crypto.randomUUID();
   const maxAgeSeconds = remember ? 60 * 60 * 24 * 30 : 60 * 60 * 12;
   const expiresAt = new Date(Date.now() + maxAgeSeconds * 1000).toISOString();
 
-  db.prepare(
-    `INSERT INTO sessions (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)`
-  ).run(id, userId, token, expiresAt);
+  await dbRun(
+    `INSERT INTO sessions (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)`,
+    id,
+    userId,
+    token,
+    expiresAt
+  );
 
   return { token, maxAgeSeconds };
 }
@@ -129,7 +150,6 @@ export async function extractRequestSessionToken(): Promise<string | null> {
     const customHeader = headerStore.get("x-javapath-session");
     if (customHeader?.trim()) return customHeader.trim();
 
-    // Browser tab clients send x-javapath-tab-client: 1 so they NEVER fall back to a shared cookie.
     if (headerStore.get("x-javapath-tab-client") === "1") {
       return null;
     }
@@ -146,14 +166,14 @@ export async function getStrictAuthenticatedUser(): Promise<UserProfile | null> 
     const token = await extractRequestSessionToken();
     if (!token) return null;
 
-    const db = getDb();
-    const row = db
-      .prepare(
-        `SELECT u.* FROM users u
-         JOIN sessions s ON s.user_id = u.id
-         WHERE s.token = ? AND s.expires_at > datetime('now')`
-      )
-      .get(token) as Record<string, unknown> | undefined;
+    const nowIso = new Date().toISOString();
+    const row = await dbGet<Record<string, unknown>>(
+      `SELECT u.* FROM users u
+       JOIN sessions s ON s.user_id = u.id
+       WHERE s.token = ? AND s.expires_at > ?`,
+      token,
+      nowIso
+    );
 
     if (!row) return null;
     const mapped = mapUserRow(row);
@@ -174,9 +194,8 @@ export async function requireAdminUser(): Promise<UserProfile | null> {
   return user;
 }
 
-export function deleteSession(token: string) {
-  const db = getDb();
-  db.prepare("DELETE FROM sessions WHERE token = ?").run(token);
+export async function deleteSession(token: string): Promise<void> {
+  await dbRun("DELETE FROM sessions WHERE token = ?", token);
 }
 
 export function mapUserRow(row: Record<string, unknown>): UserProfile {

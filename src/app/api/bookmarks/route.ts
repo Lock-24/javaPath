@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { dbAll, dbRun } from "@/lib/db";
 
 export async function GET(req: NextRequest) {
   const user = await getCurrentUser();
@@ -9,11 +9,11 @@ export async function GET(req: NextRequest) {
 
   const itemType = req.nextUrl.searchParams.get("type");
   const search = req.nextUrl.searchParams.get("search")?.toLowerCase();
-  const db = getDb();
 
-  let rows = db
-    .prepare("SELECT * FROM bookmarks WHERE user_id = ? ORDER BY created_at DESC")
-    .all(user.id) as Record<string, unknown>[];
+  let rows = await dbAll<Record<string, unknown>>(
+    "SELECT * FROM bookmarks WHERE user_id = ? ORDER BY created_at DESC",
+    user.id
+  );
 
   if (itemType && itemType !== "ALL") {
     rows = rows.filter((r) => r.item_type === itemType);
@@ -44,17 +44,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "itemType, itemId, and title required" }, { status: 400 });
   }
 
-  const db = getDb();
   const id = crypto.randomUUID();
-  db.prepare(
+  await dbRun(
     `INSERT INTO bookmarks (id, user_id, item_type, item_id, title, subtitle, content, tags)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id, item_type, item_id) DO UPDATE SET
        title = excluded.title,
        subtitle = excluded.subtitle,
        content = excluded.content,
-       tags = excluded.tags`
-  ).run(
+       tags = excluded.tags`,
     id,
     user.id,
     body.itemType,
@@ -75,12 +73,12 @@ export async function DELETE(req: NextRequest) {
   const itemType = req.nextUrl.searchParams.get("itemType");
   const itemId = req.nextUrl.searchParams.get("itemId");
   const id = req.nextUrl.searchParams.get("id");
-  const db = getDb();
 
   if (id) {
-    db.prepare("DELETE FROM bookmarks WHERE id = ? AND user_id = ?").run(id, user.id);
+    await dbRun("DELETE FROM bookmarks WHERE id = ? AND user_id = ?", id, user.id);
   } else if (itemType && itemId) {
-    db.prepare("DELETE FROM bookmarks WHERE user_id = ? AND item_type = ? AND item_id = ?").run(
+    await dbRun(
+      "DELETE FROM bookmarks WHERE user_id = ? AND item_type = ? AND item_id = ?",
       user.id,
       itemType,
       itemId

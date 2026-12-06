@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
-import { getDb } from "@/lib/db";
+import { dbGet, dbRun } from "@/lib/db";
 import {
   SESSION_COOKIE_NAME,
   createSession,
@@ -18,8 +18,8 @@ import {
 } from "@/lib/auth";
 
 export async function GET() {
-  ensureDemoUser();
-  ensureEnvAdminIfConfigured();
+  await ensureDemoUser();
+  await ensureEnvAdminIfConfigured();
   const user = await getStrictAuthenticatedUser();
   return NextResponse.json({ user });
 }
@@ -47,16 +47,15 @@ export async function POST(req: NextRequest) {
       weeklyGoal?: number;
     };
 
-    const db = getDb();
-    ensureDemoUser();
-    ensureEnvAdminIfConfigured();
+    await ensureDemoUser();
+    await ensureEnvAdminIfConfigured();
     const isTabClient = req.headers.get("x-javapath-tab-client") === "1";
 
     if (body.action === "logout") {
       const token = await extractRequestSessionToken();
       const user = await getStrictAuthenticatedUser();
-      if (token) deleteSession(token);
-      if (user) logPlatformActivity(user.id, "LOGOUT", `${user.username} signed out (tab-scoped).`);
+      if (token) await deleteSession(token);
+      if (user) await logPlatformActivity(user.id, "LOGOUT", `${user.username} signed out (tab-scoped).`);
       const res = NextResponse.json({ ok: true });
       if (!isTabClient) {
         res.cookies.delete(SESSION_COOKIE_NAME);
@@ -65,10 +64,9 @@ export async function POST(req: NextRequest) {
     }
 
     if (body.action === "register") {
-      // Check if admin disabled public registrations
-      const regSetting = db
-        .prepare("SELECT value FROM platform_settings WHERE key = 'allow_registration'")
-        .get() as { value: string } | undefined;
+      const regSetting = await dbGet<{ value: string }>(
+        "SELECT value FROM platform_settings WHERE key = 'allow_registration'"
+      );
       if (regSetting?.value === "false") {
         return NextResponse.json(
           { error: "Public registrations are currently paused by the administrator." },
@@ -96,31 +94,39 @@ export async function POST(req: NextRequest) {
       const pErr = validatePasswordStrength(password);
       if (pErr) return NextResponse.json({ error: pErr }, { status: 400 });
 
-      const dupEmail = db.prepare("SELECT id FROM users WHERE LOWER(email) = ?").get(email);
+      const dupEmail = await dbGet("SELECT id FROM users WHERE LOWER(email) = ?", email);
       if (dupEmail) {
         return NextResponse.json({ error: "An account with this email already exists." }, { status: 409 });
       }
 
-      const dupUsername = db
-        .prepare("SELECT id FROM users WHERE LOWER(username) = ?")
-        .get(rawUsername);
+      const dupUsername = await dbGet(
+        "SELECT id FROM users WHERE LOWER(username) = ?",
+        rawUsername
+      );
       if (dupUsername) {
         return NextResponse.json({ error: "This username is already taken." }, { status: 409 });
       }
 
-      // SECURITY: Always enforce role='USER' on public registration (ignore any client role field)
       const userId = crypto.randomUUID();
       const passwordHash = hashPassword(password);
-      db.prepare(
+      await dbRun(
         `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme)
-         VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 'GUIDED', 'light')`
-      ).run(userId, name, rawUsername, email, passwordHash);
+         VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 'GUIDED', 'light')`,
+        userId,
+        name,
+        rawUsername,
+        email,
+        passwordHash
+      );
 
-      logPlatformActivity(userId, "USER_REGISTERED", `New student registered: ${rawUsername}`);
+      await logPlatformActivity(userId, "USER_REGISTERED", `New student registered: ${rawUsername}`);
 
-      const { token, maxAgeSeconds } = createSession(userId, true);
-      const row = db.prepare("SELECT * FROM users WHERE id = ?").get(userId) as Record<string, unknown>;
-      const res = NextResponse.json({ user: mapUserRow(row), sessionToken: token }, { status: 201 });
+      const { token, maxAgeSeconds } = await createSession(userId, true);
+      const row = await dbGet<Record<string, unknown>>("SELECT * FROM users WHERE id = ?", userId);
+      const res = NextResponse.json(
+        { user: mapUserRow(row as Record<string, unknown>), sessionToken: token },
+        { status: 201 }
+      );
       if (!isTabClient) {
         res.cookies.set(SESSION_COOKIE_NAME, token, {
           httpOnly: true,
@@ -142,9 +148,11 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const row = db
-        .prepare("SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?")
-        .get(identifier, identifier) as Record<string, unknown> | undefined;
+      const row = await dbGet<Record<string, unknown>>(
+        "SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?",
+        identifier,
+        identifier
+      );
 
       if (!row || !verifyPassword(password, String(row.password_hash))) {
         return NextResponse.json({ error: "Invalid credentials." }, { status: 401 });
@@ -157,8 +165,8 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const { token, maxAgeSeconds } = createSession(String(row.id), body.remember !== false);
-      logPlatformActivity(String(row.id), "USER_LOGIN", `${row.username} signed in.`);
+      const { token, maxAgeSeconds } = await createSession(String(row.id), body.remember !== false);
+      await logPlatformActivity(String(row.id), "USER_LOGIN", `${row.username} signed in.`);
 
       const res = NextResponse.json({ user: mapUserRow(row), sessionToken: token });
       if (!isTabClient) {
@@ -182,17 +190,18 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const row = db
-        .prepare("SELECT * FROM users WHERE LOWER(username) = ?")
-        .get(username) as Record<string, unknown> | undefined;
+      const row = await dbGet<Record<string, unknown>>(
+        "SELECT * FROM users WHERE LOWER(username) = ?",
+        username
+      );
 
       if (!row || !verifyPassword(password, String(row.password_hash))) {
-        logPlatformActivity(null, "ADMIN_LOGIN_FAILED", `Failed admin login attempt for: ${username}`);
+        await logPlatformActivity(null, "ADMIN_LOGIN_FAILED", `Failed admin login attempt for: ${username}`);
         return NextResponse.json({ error: "Invalid admin username or password." }, { status: 401 });
       }
 
       if (String(row.role) !== "ADMIN") {
-        logPlatformActivity(String(row.id), "ADMIN_ACCESS_DENIED", `Non-admin user ${username} attempted admin login.`);
+        await logPlatformActivity(String(row.id), "ADMIN_ACCESS_DENIED", `Non-admin user ${username} attempted admin login.`);
         return NextResponse.json(
           { error: "Access denied. This account does not have administrator privileges." },
           { status: 403 }
@@ -203,8 +212,8 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Admin account is suspended." }, { status: 403 });
       }
 
-      const { token, maxAgeSeconds } = createSession(String(row.id), Boolean(body.remember));
-      logPlatformActivity(String(row.id), "ADMIN_LOGIN", `Admin ${username} signed in.`);
+      const { token, maxAgeSeconds } = await createSession(String(row.id), Boolean(body.remember));
+      await logPlatformActivity(String(row.id), "ADMIN_LOGIN", `Admin ${username} signed in.`);
 
       const res = NextResponse.json({ user: mapUserRow(row), sessionToken: token });
       if (!isTabClient) {
@@ -224,12 +233,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Username or email is required." }, { status: 400 });
       }
 
-      const row = db
-        .prepare("SELECT id, username FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?")
-        .get(identifier, identifier) as { id: string; username: string } | undefined;
+      const row = await dbGet<{ id: string; username: string }>(
+        "SELECT id, username FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?",
+        identifier,
+        identifier
+      );
 
       if (!row) {
-        // Generic response to avoid account enumeration
         return NextResponse.json({
           ok: true,
           message: "If an account matches, a recovery token has been issued.",
@@ -238,13 +248,16 @@ export async function POST(req: NextRequest) {
 
       const resetToken = crypto.randomBytes(16).toString("hex");
       const expiresAt = new Date(Date.now() + 1000 * 60 * 30).toISOString();
-      db.prepare(
-        `INSERT INTO password_resets (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)`
-      ).run(crypto.randomUUID(), row.id, resetToken, expiresAt);
+      await dbRun(
+        `INSERT INTO password_resets (id, user_id, token, expires_at) VALUES (?, ?, ?, ?)`,
+        crypto.randomUUID(),
+        row.id,
+        resetToken,
+        expiresAt
+      );
 
-      logPlatformActivity(row.id, "PASSWORD_RESET_REQUESTED", `Reset requested for ${row.username}`);
+      await logPlatformActivity(row.id, "PASSWORD_RESET_REQUESTED", `Reset requested for ${row.username}`);
 
-      // When SMTP is not configured locally, return resetToken only in local dev/self-hosted recovery
       const exposeLocalToken = !process.env.SMTP_HOST;
       return NextResponse.json({
         ok: true,
@@ -263,23 +276,21 @@ export async function POST(req: NextRequest) {
       const pErr = validatePasswordStrength(newPassword);
       if (pErr) return NextResponse.json({ error: pErr }, { status: 400 });
 
-      const rec = db
-        .prepare(
-          `SELECT id, user_id FROM password_resets
-           WHERE token = ? AND used = 0 AND expires_at > datetime('now')`
-        )
-        .get(resetToken) as { id: string; user_id: string } | undefined;
+      const nowIso = new Date().toISOString();
+      const rec = await dbGet<{ id: string; user_id: string }>(
+        `SELECT id, user_id FROM password_resets
+         WHERE token = ? AND used = 0 AND expires_at > ?`,
+        resetToken,
+        nowIso
+      );
 
       if (!rec) {
         return NextResponse.json({ error: "Invalid or expired recovery token." }, { status: 400 });
       }
 
-      db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
-        hashPassword(newPassword),
-        rec.user_id
-      );
-      db.prepare("UPDATE password_resets SET used = 1 WHERE id = ?").run(rec.id);
-      logPlatformActivity(rec.user_id, "PASSWORD_RESET_COMPLETED", "Password updated via recovery token.");
+      await dbRun("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(newPassword), rec.user_id);
+      await dbRun("UPDATE password_resets SET used = 1 WHERE id = ?", rec.id);
+      await logPlatformActivity(rec.user_id, "PASSWORD_RESET_COMPLETED", "Password updated via recovery token.");
 
       return NextResponse.json({ ok: true, message: "Password updated successfully. You can now sign in." });
     }
@@ -288,18 +299,22 @@ export async function POST(req: NextRequest) {
       const user = await getStrictAuthenticatedUser();
       if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-      // SECURITY: Never allow users to change role or account_status here!
       const nextMode = body.preferredMode ?? user.preferredMode;
       const nextTheme = body.theme ?? user.theme;
       const nextGoal = body.weeklyGoal ?? user.weeklyGoal;
       const nextName = body.name?.trim() || user.name;
 
-      db.prepare(
-        `UPDATE users SET name = ?, preferred_mode = ?, theme = ?, weekly_goal = ? WHERE id = ?`
-      ).run(nextName, nextMode, nextTheme, nextGoal, user.id);
+      await dbRun(
+        `UPDATE users SET name = ?, preferred_mode = ?, theme = ?, weekly_goal = ? WHERE id = ?`,
+        nextName,
+        nextMode,
+        nextTheme,
+        nextGoal,
+        user.id
+      );
 
-      const row = db.prepare("SELECT * FROM users WHERE id = ?").get(user.id) as Record<string, unknown>;
-      return NextResponse.json({ user: mapUserRow(row) });
+      const row = await dbGet<Record<string, unknown>>("SELECT * FROM users WHERE id = ?", user.id);
+      return NextResponse.json({ user: mapUserRow(row as Record<string, unknown>) });
     }
 
     return NextResponse.json({ error: "Invalid action" }, { status: 400 });

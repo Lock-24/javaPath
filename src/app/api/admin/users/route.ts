@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
-import { getDb } from "@/lib/db";
+import { dbAll, dbGet, dbRun } from "@/lib/db";
 import {
   getStrictAuthenticatedUser,
   hashPassword,
@@ -21,16 +21,13 @@ export async function GET(req: NextRequest) {
   const roleFilter = req.nextUrl.searchParams.get("role") || "ALL";
   const statusFilter = req.nextUrl.searchParams.get("status") || "ALL";
 
-  const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT u.*,
-              (SELECT COUNT(*) FROM lesson_progress lp WHERE lp.user_id = u.id AND lp.completed = 1) as lessons_completed,
-              (SELECT COUNT(DISTINCT question_id) FROM question_attempts qa WHERE qa.user_id = u.id AND qa.is_correct = 1) as questions_solved
-       FROM users u
-       ORDER BY u.created_at DESC`
-    )
-    .all() as Record<string, unknown>[];
+  const rows = await dbAll<Record<string, unknown>>(
+    `SELECT u.*,
+            (SELECT COUNT(*) FROM lesson_progress lp WHERE lp.user_id = u.id AND lp.completed = 1) as lessons_completed,
+            (SELECT COUNT(DISTINCT question_id) FROM question_attempts qa WHERE qa.user_id = u.id AND qa.is_correct = 1) as questions_solved
+     FROM users u
+     ORDER BY u.created_at DESC`
+  );
 
   const users = rows
     .filter((r) => {
@@ -79,23 +76,30 @@ export async function POST(req: NextRequest) {
   const pErr = validatePasswordStrength(password);
   if (pErr) return NextResponse.json({ error: pErr }, { status: 400 });
 
-  const db = getDb();
-  const dup = db
-    .prepare("SELECT id FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?")
-    .get(email, username);
+  const dup = await dbGet(
+    "SELECT id FROM users WHERE LOWER(email) = ? OR LOWER(username) = ?",
+    email,
+    username
+  );
   if (dup) {
     return NextResponse.json({ error: "Email or username already exists." }, { status: 409 });
   }
 
   const id = crypto.randomUUID();
-  db.prepare(
+  await dbRun(
     `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme)
-     VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'GUIDED', 'light')`
-  ).run(id, name, username, email, hashPassword(password), role);
+     VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE', 'GUIDED', 'light')`,
+    id,
+    name,
+    username,
+    email,
+    hashPassword(password),
+    role
+  );
 
-  logPlatformActivity(admin.id, "ADMIN_CREATED_USER", `Created ${role} account: ${username}`);
-  const created = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as Record<string, unknown>;
-  return NextResponse.json({ user: mapUserRow(created) }, { status: 201 });
+  await logPlatformActivity(admin.id, "ADMIN_CREATED_USER", `Created ${role} account: ${username}`);
+  const created = await dbGet<Record<string, unknown>>("SELECT * FROM users WHERE id = ?", id);
+  return NextResponse.json({ user: mapUserRow(created as Record<string, unknown>) }, { status: 201 });
 }
 
 export async function PATCH(req: NextRequest) {
@@ -116,10 +120,7 @@ export async function PATCH(req: NextRequest) {
 
   if (!body.userId) return NextResponse.json({ error: "userId required" }, { status: 400 });
 
-  const db = getDb();
-  const existing = db.prepare("SELECT * FROM users WHERE id = ?").get(body.userId) as
-    | Record<string, unknown>
-    | undefined;
+  const existing = await dbGet<Record<string, unknown>>("SELECT * FROM users WHERE id = ?", body.userId);
   if (!existing) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
   if (body.userId === admin.id && body.role && body.role !== "ADMIN") {
@@ -146,28 +147,31 @@ export async function PATCH(req: NextRequest) {
   if (body.newPassword) {
     const pErr = validatePasswordStrength(body.newPassword);
     if (pErr) return NextResponse.json({ error: pErr }, { status: 400 });
-    db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(
-      hashPassword(body.newPassword),
-      body.userId
-    );
+    await dbRun("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(body.newPassword), body.userId);
   }
 
-  db.prepare(
-    `UPDATE users SET name = ?, username = ?, email = ?, role = ?, account_status = ? WHERE id = ?`
-  ).run(nextName, nextUsername, nextEmail, nextRole, nextStatus, body.userId);
+  await dbRun(
+    `UPDATE users SET name = ?, username = ?, email = ?, role = ?, account_status = ? WHERE id = ?`,
+    nextName,
+    nextUsername,
+    nextEmail,
+    nextRole,
+    nextStatus,
+    body.userId
+  );
 
   if (nextStatus === "SUSPENDED") {
-    db.prepare("DELETE FROM sessions WHERE user_id = ?").run(body.userId);
+    await dbRun("DELETE FROM sessions WHERE user_id = ?", body.userId);
   }
 
-  logPlatformActivity(
+  await logPlatformActivity(
     admin.id,
     "ADMIN_UPDATED_USER",
     `Updated ${nextUsername} (role=${nextRole}, status=${nextStatus})`
   );
 
-  const updated = db.prepare("SELECT * FROM users WHERE id = ?").get(body.userId) as Record<string, unknown>;
-  return NextResponse.json({ user: mapUserRow(updated) });
+  const updated = await dbGet<Record<string, unknown>>("SELECT * FROM users WHERE id = ?", body.userId);
+  return NextResponse.json({ user: mapUserRow(updated as Record<string, unknown>) });
 }
 
 export async function DELETE(req: NextRequest) {
@@ -182,14 +186,11 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "Admins cannot delete their own account." }, { status: 400 });
   }
 
-  const db = getDb();
-  const target = db.prepare("SELECT username FROM users WHERE id = ?").get(userId) as
-    | { username: string }
-    | undefined;
+  const target = await dbGet<{ username: string }>("SELECT username FROM users WHERE id = ?", userId);
   if (!target) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
-  db.prepare("DELETE FROM users WHERE id = ?").run(userId);
-  logPlatformActivity(admin.id, "ADMIN_DELETED_USER", `Deleted account: ${target.username}`);
+  await dbRun("DELETE FROM users WHERE id = ?", userId);
+  await logPlatformActivity(admin.id, "ADMIN_DELETED_USER", `Deleted account: ${target.username}`);
 
   return NextResponse.json({ ok: true });
 }

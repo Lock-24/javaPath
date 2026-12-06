@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getCurrentUser } from "@/lib/auth";
-import { getDb } from "@/lib/db";
+import { dbAll, dbRun } from "@/lib/db";
 import { ALL_QUESTIONS, getQuestionById } from "@/data/questions";
 import { evaluateJavaTestCases } from "@/lib/java-runner";
 import { awardXpAndActivity } from "@/lib/progress";
@@ -19,10 +19,10 @@ export async function GET() {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-  const db = getDb();
-  const history = db
-    .prepare("SELECT * FROM mock_tests WHERE user_id = ? ORDER BY created_at DESC LIMIT 20")
-    .all(user.id);
+  const history = await dbAll(
+    "SELECT * FROM mock_tests WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
+    user.id
+  );
 
   return NextResponse.json({ history });
 }
@@ -109,12 +109,10 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const db = getDb();
     const id = crypto.randomUUID();
-    db.prepare(
+    await dbRun(
       `INSERT INTO mock_tests (id, user_id, scope_type, scope_ids, title, question_ids, answers_json, score, total_questions, duration_seconds, time_taken_seconds)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       user.id,
       body.scopeType ?? "FULL_SYLLABUS",
@@ -130,7 +128,7 @@ export async function POST(req: NextRequest) {
 
     const xpEarned = score * 15;
     if (xpEarned > 0) {
-      awardXpAndActivity(user.id, xpEarned, {
+      await awardXpAndActivity(user.id, xpEarned, {
         minutes: Math.max(1, Math.round((body.timeTakenSeconds ?? 60) / 60)),
       });
     }
