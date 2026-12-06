@@ -1,7 +1,10 @@
 "use client";
 
+import type { UserProfile } from "@/types";
+
 const TAB_ID_KEY = "javapath_tab_id";
 const TOKEN_PREFIX = "javapath_tab_token_";
+const USER_CACHE_PREFIX = "javapath_tab_user_";
 
 let interceptorInstalled = false;
 let originalFetch: typeof window.fetch | null = null;
@@ -44,6 +47,41 @@ export function setTabToken(token: string): void {
 export function clearTabToken(): void {
   if (typeof window === "undefined") return;
   window.sessionStorage.removeItem(getTabTokenStorageKey());
+  window.sessionStorage.removeItem(`${USER_CACHE_PREFIX}${getTabId()}`);
+}
+
+export function getCachedTabUser(): UserProfile | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(`${USER_CACHE_PREFIX}${getTabId()}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { tokenPrefix?: string; user?: UserProfile };
+    const currentToken = getTabToken();
+    if (!currentToken || parsed.tokenPrefix !== currentToken.slice(0, 12)) {
+      return null;
+    }
+    return parsed.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedTabUser(user: UserProfile | null): void {
+  if (typeof window === "undefined") return;
+  const key = `${USER_CACHE_PREFIX}${getTabId()}`;
+  const currentToken = getTabToken();
+  if (!user || !currentToken) {
+    window.sessionStorage.removeItem(key);
+    return;
+  }
+  try {
+    window.sessionStorage.setItem(
+      key,
+      JSON.stringify({ tokenPrefix: currentToken.slice(0, 12), user })
+    );
+  } catch {
+    // ignore quota errors
+  }
 }
 
 /**

@@ -189,13 +189,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
-  if (!authInitialized || (!user && isOnline)) {
+  if (authInitialized && !user && isOnline) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-[var(--text-secondary)]">
-        {!authInitialized ? "Loading JavaPath workspace..." : "Redirecting to sign in..."}
+        Redirecting to sign in...
       </div>
     );
   }
+
+  const isAuthLoading = !authInitialized;
 
   return (
     <div className="min-h-screen flex text-[var(--text-primary)]">
@@ -372,7 +374,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="flex-1 px-4 py-6 lg:px-10 lg:py-8 max-w-7xl w-full mx-auto jp-fade-in">
-          {children}
+          {isAuthLoading ? (
+            <div className="space-y-6 animate-pulse">
+              <div className="h-44 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="h-28 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+                ))}
+              </div>
+            </div>
+          ) : (
+            children
+          )}
         </main>
       </div>
 

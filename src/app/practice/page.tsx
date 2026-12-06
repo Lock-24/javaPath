@@ -1,11 +1,14 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, CheckCircle2, Shuffle, Code2, Circle } from "lucide-react";
 import { CURRICULUM_MODULES, getAllTopics } from "@/data/curriculum";
 import { ALL_QUESTIONS, filterQuestions } from "@/data/questions";
+import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
 import type { Difficulty, QuestionFormat } from "@/types";
+
+const PAGE_SIZE = 24;
 
 export default function PracticeModePage() {
   const [moduleId, setModuleId] = useState("");
@@ -14,11 +17,16 @@ export default function PracticeModePage() {
   const [format, setFormat] = useState<QuestionFormat | "">("");
   const [solvedFilter, setSolvedFilter] = useState<"ALL" | "SOLVED" | "UNSOLVED">("ALL");
   const [search, setSearch] = useState("");
-  const [solvedIds, setSolvedIds] = useState<Set<string>>(new Set());
+  const [page, setPage] = useState(1);
+  const [solvedIds, setSolvedIds] = useState<Set<string>>(() => {
+    const cached = typeof window !== "undefined" ? getTabCache<{ solvedQuestionIds?: string[] }>("dashboard", 120_000) : null;
+    return new Set(cached?.solvedQuestionIds ?? []);
+  });
 
   useEffect(() => {
-    fetch("/api/dashboard")
-      .then((r) => r.json())
+    fetchWithTabCache<{ solvedQuestionIds?: string[] }>("dashboard", () =>
+      fetch("/api/dashboard").then((r) => r.json())
+    )
       .then((d) => {
         if (Array.isArray(d.solvedQuestionIds)) {
           setSolvedIds(new Set(d.solvedQuestionIds));
@@ -27,25 +35,34 @@ export default function PracticeModePage() {
       .catch(() => {});
   }, []);
 
-  const topics = getAllTopics().filter((t) => !moduleId || t.moduleId === moduleId);
-  const baseFiltered = filterQuestions({
-    moduleId: moduleId || undefined,
-    topicId: topicId || undefined,
-    difficulty: difficulty || undefined,
-    format: format || undefined,
-    search: search || undefined,
-  });
+  const topics = useMemo(
+    () => getAllTopics().filter((t) => !moduleId || t.moduleId === moduleId),
+    [moduleId]
+  );
 
-  const filtered = baseFiltered.filter((q) => {
-    if (solvedFilter === "SOLVED") return solvedIds.has(q.id);
-    if (solvedFilter === "UNSOLVED") return !solvedIds.has(q.id);
-    return true;
-  });
+  const filtered = useMemo(() => {
+    const baseFiltered = filterQuestions({
+      moduleId: moduleId || undefined,
+      topicId: topicId || undefined,
+      difficulty: difficulty || undefined,
+      format: format || undefined,
+      search: search || undefined,
+    });
+    return baseFiltered.filter((q) => {
+      if (solvedFilter === "SOLVED") return solvedIds.has(q.id);
+      if (solvedFilter === "UNSOLVED") return !solvedIds.has(q.id);
+      return true;
+    });
+  }, [moduleId, topicId, difficulty, format, search, solvedFilter, solvedIds]);
 
-  const randomQuestion =
-    filtered.length > 0
-      ? filtered[Math.floor(Math.random() * filtered.length)]
-      : ALL_QUESTIONS[0];
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const paginatedQuestions = useMemo(
+    () => filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
+    [filtered, currentPage]
+  );
+
+  const randomQuestion = filtered.length > 0 ? filtered[0] : ALL_QUESTIONS[0];
 
   const diffBadge = (d: Difficulty) => {
     if (d === "BEGINNER") return "bg-emerald-500/10 text-[var(--success)] border-emerald-500/25";
@@ -177,42 +194,69 @@ export default function PracticeModePage() {
           No questions match your current filters. Try clearing a filter or switching tabs.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filtered.map((q) => {
-            const solved = solvedIds.has(q.id);
-            return (
-              <Link
-                key={q.id}
-                href={`/practice/${q.id}`}
-                className="p-5 rounded-2xl jp-card jp-card-hover flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${diffBadge(q.difficulty)}`}>
-                      {q.difficulty}
-                    </span>
-                    <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                      <span>{q.format.replace("_", " ")}</span>
-                      {solved ? (
-                        <CheckCircle2 className="w-4 h-4 text-[var(--success)]" />
-                      ) : (
-                        <Circle className="w-4 h-4 text-[var(--border-color)]" />
-                      )}
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {paginatedQuestions.map((q) => {
+              const solved = solvedIds.has(q.id);
+              return (
+                <Link
+                  key={q.id}
+                  href={`/practice/${q.id}`}
+                  className="p-5 rounded-2xl jp-card jp-card-hover flex flex-col justify-between gap-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${diffBadge(q.difficulty)}`}>
+                        {q.difficulty}
+                      </span>
+                      <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                        <span>{q.format.replace("_", " ")}</span>
+                        {solved ? (
+                          <CheckCircle2 className="w-4 h-4 text-[var(--success)]" />
+                        ) : (
+                          <Circle className="w-4 h-4 text-[var(--border-color)]" />
+                        )}
+                      </div>
                     </div>
+                    <h2 className="font-semibold text-base">{q.title}</h2>
+                    <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
+                      {q.description}
+                    </p>
                   </div>
-                  <h2 className="font-semibold text-base">{q.title}</h2>
-                  <p className="text-xs text-[var(--text-secondary)] line-clamp-2 leading-relaxed">
-                    {q.description}
-                  </p>
-                </div>
 
-                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] pt-3 border-t border-[var(--border-color)]">
-                  <span className="font-mono">{q.moduleId.toUpperCase()}</span>
-                  <span className="text-[var(--accent-primary)] font-semibold">+{q.xpReward} XP</span>
-                </div>
-              </Link>
-            );
-          })}
+                  <div className="flex items-center justify-between text-xs text-[var(--text-secondary)] pt-3 border-t border-[var(--border-color)]">
+                    <span className="font-mono">{q.moduleId.toUpperCase()}</span>
+                    <span className="text-[var(--accent-primary)] font-semibold">+{q.xpReward} XP</span>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 text-xs text-[var(--text-secondary)]">
+              <span>
+                Page {currentPage} of {totalPages} ({filtered.length} questions)
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] disabled:opacity-40 hover:border-[var(--accent-primary)]"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={currentPage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] disabled:opacity-40 hover:border-[var(--accent-primary)]"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

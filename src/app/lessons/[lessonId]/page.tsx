@@ -20,6 +20,7 @@ import { CURRICULUM_MODULES } from "@/data/curriculum";
 import { ALL_LESSONS, getLessonById } from "@/data/lessons";
 import { getQuestionById } from "@/data/questions";
 import { enqueueOfflineSyncEvent } from "@/lib/offline/indexeddb";
+import { fetchWithTabCache, invalidateTabCache } from "@/lib/tab-cache";
 
 export default function LessonPage() {
   const params = useParams<{ lessonId: string }>();
@@ -31,15 +32,15 @@ export default function LessonPage() {
 
   useEffect(() => {
     if (!lesson) return;
-    fetch("/api/lessons/progress")
-      .then((r) => r.json())
+    fetchWithTabCache<{ progress?: { completed: number; lesson_id: string }[] }>(
+      "lessons-progress",
+      () => fetch("/api/lessons/progress").then((r) => r.json())
+    )
       .then((d) => {
         if (Array.isArray(d.progress)) {
           setCompletedIds(
             new Set(
-              d.progress
-                .filter((p: { completed: number }) => p.completed === 1)
-                .map((p: { lesson_id: string }) => p.lesson_id)
+              d.progress.filter((p) => p.completed === 1).map((p) => p.lesson_id)
             )
           );
         }
@@ -82,6 +83,8 @@ export default function LessonPage() {
         body: JSON.stringify({ lessonId: lesson.id, completed: next }),
       });
       if (!res.ok) throw new Error("Offline");
+      invalidateTabCache("lessons-progress");
+      invalidateTabCache("dashboard");
     } catch {
       await enqueueOfflineSyncEvent({
         clientEventId: `lesson-${lesson.id}-${Date.now()}`,

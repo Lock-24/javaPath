@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/components/AuthProvider";
+import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
+import { measureClientPerf } from "@/lib/perf";
 import {
   Map,
   Code2,
@@ -54,44 +56,61 @@ interface DashboardData {
   };
   weakTopics: { topicId: string; topicTitle: string; accuracy: number; attempted: number }[];
   recentQuestions: { questionId: string; title: string; difficulty: string; solved: boolean }[];
+  announcements?: { id: string; title: string; description: string; created_at: string }[];
   achievements: { badge_id: string; title: string; description: string }[];
 }
 
 export default function DashboardPage() {
   const { user, authInitialized } = useAuth();
-  const [data, setData] = useState<DashboardData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialDash = typeof window !== "undefined" ? getTabCache<DashboardData>("dashboard", 120_000) : null;
+  const [data, setData] = useState<DashboardData | null>(initialDash);
+  const [loading, setLoading] = useState(!initialDash);
   const [loadError, setLoadError] = useState("");
   const [announcements, setAnnouncements] = useState<
     { id: string; title: string; description: string; created_at: string }[]
-  >([]);
+  >(initialDash?.announcements ?? []);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [fbCategory, setFbCategory] = useState<"FEEDBACK" | "BUG" | "CONTENT">("FEEDBACK");
   const [fbSubject, setFbSubject] = useState("");
   const [fbMessage, setFbMessage] = useState("");
   const [fbSent, setFbSent] = useState(false);
 
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setLoadError("");
+  const dataRef = React.useRef<DashboardData | null>(initialDash);
+
+  const loadDashboard = useCallback(async (force = false) => {
+    const cached = !force ? getTabCache<DashboardData>("dashboard", 45_000) : null;
+    if (force && !dataRef.current) {
+      setLoading(true);
+    }
+    const t0 = performance.now();
     try {
-      const [dashRes, annRes] = await Promise.all([
-        fetch("/api/dashboard", { cache: "no-store" }),
-        fetch("/api/admin/announcements", { cache: "no-store" }),
-      ]);
-      const d = await dashRes.json();
-      if (!dashRes.ok || !d?.stats) {
-        setLoadError(d?.error || "Unable to load your dashboard.");
-        setData(null);
+      const d = await fetchWithTabCache<DashboardData>(
+        "dashboard",
+        async () => {
+          const dashRes = await fetch("/api/dashboard", { cache: "no-store" });
+          const payload = await dashRes.json();
+          if (!dashRes.ok || !payload?.stats) {
+            throw new Error(payload?.error || "Unable to load your dashboard.");
+          }
+          return payload as DashboardData;
+        },
+        { ttlMs: 45_000, force }
+      );
+      measureClientPerf("dashboardFetchMs", performance.now() - t0);
+      dataRef.current = d;
+      setLoadError("");
+      setData(d);
+      if (Array.isArray(d.announcements)) {
+        setAnnouncements(d.announcements);
+      }
+      if (!cached) {
+        measureClientPerf("dashboardUsableMs", performance.now());
       } else {
-        setData(d);
+        measureClientPerf("dashboardUsableMs", performance.now());
       }
-      if (annRes.ok) {
-        const ann = await annRes.json();
-        if (Array.isArray(ann?.announcements)) setAnnouncements(ann.announcements);
-      }
-    } catch {
-      setLoadError("Network error while loading dashboard.");
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Network error while loading dashboard.");
+      if (!dataRef.current) setData(null);
     } finally {
       setLoading(false);
     }
@@ -99,23 +118,50 @@ export default function DashboardPage() {
 
   useEffect(() => {
     if (!authInitialized || !user) return;
-    loadDashboard();
+    void Promise.resolve().then(() => loadDashboard(false));
   }, [authInitialized, user, loadDashboard]);
 
-  if (loading || !authInitialized) {
+  const { lessonPct, primaryRec, currentModule, currentModPct } = useMemo(() => {
+    if (!data) {
+      return { lessonPct: 0, primaryRec: undefined, currentModule: undefined, currentModPct: 0 };
+    }
+    const pct =
+      data.stats.totalLessons > 0
+        ? Math.round((data.stats.lessonsCompleted / data.stats.totalLessons) * 100)
+        : 0;
+    const rec = data.recommendations[0];
+    const mod =
+      data.moduleProgress.find((m) => !m.completed && m.lessonsDone > 0) ??
+      data.moduleProgress.find((m) => !m.completed) ??
+      data.moduleProgress[0];
+    const modPct =
+      mod && mod.lessonsTotal > 0 ? Math.round((mod.lessonsDone / mod.lessonsTotal) * 100) : 0;
+    return { lessonPct: pct, primaryRec: rec, currentModule: mod, currentModPct: modPct };
+  }, [data]);
+
+  if ((loading || !authInitialized) && !data) {
     return (
-      <div className="space-y-6 animate-pulse">
-        <div className="h-44 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="space-y-10 pb-8 animate-pulse">
+        <div className="h-64 rounded-3xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="h-44 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+          <div className="h-44 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-28 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+            <div key={i} className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-44 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
           ))}
         </div>
       </div>
     );
   }
 
-  if (loadError || !data) {
+  if (loadError && !data) {
     return (
       <div className="p-8 rounded-2xl jp-card text-center space-y-3">
         <h2 className="text-lg font-semibold">Could not load dashboard</h2>
@@ -124,7 +170,7 @@ export default function DashboardPage() {
         </p>
         <button
           type="button"
-          onClick={loadDashboard}
+          onClick={() => loadDashboard(true)}
           className="px-4 py-2 rounded-xl jp-btn-primary text-xs font-semibold"
         >
           Retry
@@ -133,21 +179,7 @@ export default function DashboardPage() {
     );
   }
 
-  const lessonPct =
-    data.stats.totalLessons > 0
-      ? Math.round((data.stats.lessonsCompleted / data.stats.totalLessons) * 100)
-      : 0;
-
-  const primaryRec = data.recommendations[0];
-  const currentModule =
-    data.moduleProgress.find((m) => !m.completed && m.lessonsDone > 0) ??
-    data.moduleProgress.find((m) => !m.completed) ??
-    data.moduleProgress[0];
-
-  const currentModPct =
-    currentModule && currentModule.lessonsTotal > 0
-      ? Math.round((currentModule.lessonsDone / currentModule.lessonsTotal) * 100)
-      : 0;
+  if (!data) return null;
 
   return (
     <div className="space-y-10 pb-8">

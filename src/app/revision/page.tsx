@@ -5,21 +5,37 @@ import Link from "next/link";
 import { RotateCcw, AlertCircle, Bookmark, CheckCircle2, ClipboardCheck } from "lucide-react";
 import { getQuestionById } from "@/data/questions";
 import { getLessonById, getLessonByTopicId } from "@/data/lessons";
+import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
 
 export default function RevisionCenterPage() {
-  const [incorrectIds, setIncorrectIds] = useState<string[]>([]);
-  const [completedLessonIds, setCompletedLessonIds] = useState<string[]>([]);
+  const cachedDash =
+    typeof window !== "undefined"
+      ? getTabCache<{
+          incorrectQuestionIds?: string[];
+          completedLessonIds?: string[];
+          weakTopics?: { topicId: string; topicTitle: string; accuracy: number; attempted: number }[];
+        }>("dashboard", 120_000)
+      : null;
+
+  const [incorrectIds, setIncorrectIds] = useState<string[]>(cachedDash?.incorrectQuestionIds ?? []);
+  const [completedLessonIds, setCompletedLessonIds] = useState<string[]>(
+    cachedDash?.completedLessonIds ?? []
+  );
   const [weakTopics, setWeakTopics] = useState<
     { topicId: string; topicTitle: string; accuracy: number; attempted: number }[]
-  >([]);
+  >(cachedDash?.weakTopics ?? []);
   const [bookmarkedQuestions, setBookmarkedQuestions] = useState<
     { item_id: string; title: string; subtitle: string }[]
   >([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedDash);
 
   useEffect(() => {
     Promise.all([
-      fetch("/api/dashboard").then((r) => r.json()),
+      fetchWithTabCache<{
+        incorrectQuestionIds?: string[];
+        completedLessonIds?: string[];
+        weakTopics?: { topicId: string; topicTitle: string; accuracy: number; attempted: number }[];
+      }>("dashboard", () => fetch("/api/dashboard").then((r) => r.json())),
       fetch("/api/bookmarks?type=QUESTION").then((r) => r.json()),
     ])
       .then(([dash, bm]) => {

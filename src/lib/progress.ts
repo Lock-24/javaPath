@@ -39,52 +39,66 @@ export async function awardXpAndActivity(
   }
   const newLongest = Math.max(Number(user.longest_streak || 0), newStreak);
 
-  await dbRun(
-    `UPDATE users SET xp = xp + ?, streak = ?, longest_streak = ?, last_active_date = ? WHERE id = ?`,
-    xpDelta,
-    newStreak,
-    newLongest,
-    today,
-    userId
-  );
-
-  await dbRun(
-    `INSERT INTO study_activity (user_id, activity_date, minutes_studied, questions_solved, lessons_completed, xp_earned)
-     VALUES (?, ?, ?, ?, ?, ?)
-     ON CONFLICT(user_id, activity_date) DO UPDATE SET
-       minutes_studied = study_activity.minutes_studied + excluded.minutes_studied,
-       questions_solved = study_activity.questions_solved + excluded.questions_solved,
-       lessons_completed = study_activity.lessons_completed + excluded.lessons_completed,
-       xp_earned = study_activity.xp_earned + excluded.xp_earned`,
-    userId,
-    today,
-    opts.minutes ?? 2,
-    opts.solvedQuestion ? 1 : 0,
-    opts.completedLesson ? 1 : 0,
-    xpDelta
-  );
+  await Promise.all([
+    dbRun(
+      `UPDATE users SET xp = xp + ?, streak = ?, longest_streak = ?, last_active_date = ? WHERE id = ?`,
+      xpDelta,
+      newStreak,
+      newLongest,
+      today,
+      userId
+    ),
+    dbRun(
+      `INSERT INTO study_activity (user_id, activity_date, minutes_studied, questions_solved, lessons_completed, xp_earned)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id, activity_date) DO UPDATE SET
+         minutes_studied = study_activity.minutes_studied + excluded.minutes_studied,
+         questions_solved = study_activity.questions_solved + excluded.questions_solved,
+         lessons_completed = study_activity.lessons_completed + excluded.lessons_completed,
+         xp_earned = study_activity.xp_earned + excluded.xp_earned`,
+      userId,
+      today,
+      opts.minutes ?? 2,
+      opts.solvedQuestion ? 1 : 0,
+      opts.completedLesson ? 1 : 0,
+      xpDelta
+    ),
+  ]);
 
   await checkAndUnlockAchievements(userId);
 }
 
 export async function checkAndUnlockAchievements(userId: string): Promise<void> {
-  const solvedRow = await dbGet<{ c: number | string }>(
-    "SELECT COUNT(DISTINCT question_id) as c FROM question_attempts WHERE user_id = ? AND is_correct = 1",
-    userId
-  );
-  const solvedCount = Number(solvedRow?.c || 0);
+  const [solvedRow, modLessonRows, user, existingBadges] = await Promise.all([
+    dbGet<{ c: number | string }>(
+      "SELECT COUNT(DISTINCT question_id) as c FROM question_attempts WHERE user_id = ? AND is_correct = 1",
+      userId
+    ),
+    dbAll<{ module_id: string; c: number | string }>(
+      "SELECT module_id, COUNT(*) as c FROM lesson_progress WHERE user_id = ? AND completed = 1 GROUP BY module_id",
+      userId
+    ),
+    dbGet<{ xp: number; streak: number }>(
+      "SELECT xp, streak FROM users WHERE id = ?",
+      userId
+    ),
+    dbAll<{ badge_id: string }>(
+      "SELECT badge_id FROM achievements WHERE user_id = ?",
+      userId
+    ),
+  ]);
 
-  const lessonsRow = await dbGet<{ c: number | string }>(
-    "SELECT COUNT(*) as c FROM lesson_progress WHERE user_id = ? AND completed = 1",
-    userId
-  );
-  const lessonsCount = Number(lessonsRow?.c || 0);
-
-  const user = await dbGet<{ xp: number; streak: number }>(
-    "SELECT xp, streak FROM users WHERE id = ?",
-    userId
-  );
   if (!user) return;
+
+  const solvedCount = Number(solvedRow?.c || 0);
+  const completedByModule = new Map<string, number>();
+  let lessonsCount = 0;
+  for (const r of modLessonRows) {
+    const cnt = Number(r.c || 0);
+    completedByModule.set(r.module_id, cnt);
+    lessonsCount += cnt;
+  }
+  const existingSet = new Set(existingBadges.map((b) => b.badge_id));
 
   const candidates: { id: string; title: string; desc: string; cond: boolean }[] = [
     { id: "first-lesson", title: "First Step", desc: "Completed your first Java lesson.", cond: lessonsCount >= 1 },
@@ -98,12 +112,7 @@ export async function checkAndUnlockAchievements(userId: string): Promise<void> 
 
   for (const mod of CURRICULUM_MODULES) {
     const modLessons = ALL_LESSONS.filter((l) => l.moduleId === mod.id);
-    const modRow = await dbGet<{ c: number | string }>(
-      "SELECT COUNT(*) as c FROM lesson_progress WHERE user_id = ? AND module_id = ? AND completed = 1",
-      userId,
-      mod.id
-    );
-    const completedModLessons = Number(modRow?.c || 0);
+    const completedModLessons = completedByModule.get(mod.id) ?? 0;
     if (modLessons.length > 0 && completedModLessons >= modLessons.length) {
       candidates.push({
         id: `mod-complete-${mod.id}`,
@@ -114,9 +123,12 @@ export async function checkAndUnlockAchievements(userId: string): Promise<void> 
     }
   }
 
-  for (const b of candidates) {
-    if (b.cond) {
-      await dbRun(
+  const toUnlock = candidates.filter((b) => b.cond && !existingSet.has(b.id));
+  if (toUnlock.length === 0) return;
+
+  await Promise.all(
+    toUnlock.map((b) =>
+      dbRun(
         `INSERT INTO achievements (user_id, badge_id, title, description)
          VALUES (?, ?, ?, ?)
          ON CONFLICT (user_id, badge_id) DO NOTHING`,
@@ -124,57 +136,44 @@ export async function checkAndUnlockAchievements(userId: string): Promise<void> 
         b.id,
         b.title,
         b.desc
-      );
-    }
+      )
+    )
+  );
+}
+
+export function computeTopicPerformanceFromAttempts(
+  attemptRows: { topic_id: string; module_id: string; is_correct: number }[]
+): TopicPerformance[] {
+  const grouped = new Map<string, { moduleId: string; attempted: number; solved: number }>();
+  for (const r of attemptRows) {
+    const key = `${r.topic_id}::${r.module_id}`;
+    const entry = grouped.get(key) ?? { moduleId: r.module_id, attempted: 0, solved: 0 };
+    entry.attempted += 1;
+    if (Number(r.is_correct) === 1) entry.solved += 1;
+    grouped.set(key, entry);
   }
+
+  const out: TopicPerformance[] = [];
+  for (const [key, stat] of grouped.entries()) {
+    const topicId = key.split("::")[0];
+    const topic = getTopicById(topicId);
+    out.push({
+      topicId,
+      topicTitle: topic?.title ?? topicId,
+      moduleId: stat.moduleId,
+      attempted: stat.attempted,
+      solved: stat.solved,
+      accuracy: stat.attempted > 0 ? Math.round((stat.solved / stat.attempted) * 100) : 0,
+    });
+  }
+  return out;
 }
 
-export async function getTopicPerformance(userId: string): Promise<TopicPerformance[]> {
-  const rows = await dbAll<{
-    topic_id: string;
-    module_id: string;
-    attempted: number | string;
-    solved: number | string;
-  }>(
-    `SELECT topic_id, module_id,
-            COUNT(*) as attempted,
-            SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) as solved
-     FROM question_attempts
-     WHERE user_id = ?
-     GROUP BY topic_id, module_id`,
-    userId
-  );
-
-  return rows.map((r) => {
-    const attempted = Number(r.attempted || 0);
-    const solved = Number(r.solved || 0);
-    const topic = getTopicById(r.topic_id);
-    return {
-      topicId: r.topic_id,
-      topicTitle: topic?.title ?? r.topic_id,
-      moduleId: r.module_id,
-      attempted,
-      solved,
-      accuracy: attempted > 0 ? Math.round((solved / attempted) * 100) : 0,
-    };
-  });
-}
-
-export async function getRecommendations(userId: string): Promise<RecommendationItem[]> {
-  const topicPerf = await getTopicPerformance(userId);
-
-  const completedRows = await dbAll<{ lesson_id: string }>(
-    "SELECT lesson_id FROM lesson_progress WHERE user_id = ? AND completed = 1",
-    userId
-  );
-  const completedLessons = new Set(completedRows.map((r) => r.lesson_id));
-
-  const solvedRows = await dbAll<{ question_id: string }>(
-    "SELECT DISTINCT question_id FROM question_attempts WHERE user_id = ? AND is_correct = 1",
-    userId
-  );
-  const solvedQuestions = new Set(solvedRows.map((r) => r.question_id));
-
+export function computeRecommendationsFromState(
+  topicPerf: TopicPerformance[],
+  completedLessons: Set<string>,
+  solvedQuestions: Set<string>
+): RecommendationItem[] {
   const recs: RecommendationItem[] = [];
 
   const weakTopics = topicPerf
@@ -254,7 +253,58 @@ export async function getRecommendations(userId: string): Promise<Recommendation
   return recs.slice(0, 5);
 }
 
-export async function getDailyChallengeForUser(userId: string): Promise<{
+export async function getTopicPerformance(userId: string): Promise<TopicPerformance[]> {
+  const rows = await dbAll<{
+    topic_id: string;
+    module_id: string;
+    attempted: number | string;
+    solved: number | string;
+  }>(
+    `SELECT topic_id, module_id,
+            COUNT(*) as attempted,
+            SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) as solved
+     FROM question_attempts
+     WHERE user_id = ?
+     GROUP BY topic_id, module_id`,
+    userId
+  );
+
+  return rows.map((r) => {
+    const attempted = Number(r.attempted || 0);
+    const solved = Number(r.solved || 0);
+    const topic = getTopicById(r.topic_id);
+    return {
+      topicId: r.topic_id,
+      topicTitle: topic?.title ?? r.topic_id,
+      moduleId: r.module_id,
+      attempted,
+      solved,
+      accuracy: attempted > 0 ? Math.round((solved / attempted) * 100) : 0,
+    };
+  });
+}
+
+export async function getRecommendations(userId: string): Promise<RecommendationItem[]> {
+  const [topicPerf, completedRows, solvedRows] = await Promise.all([
+    getTopicPerformance(userId),
+    dbAll<{ lesson_id: string }>(
+      "SELECT lesson_id FROM lesson_progress WHERE user_id = ? AND completed = 1",
+      userId
+    ),
+    dbAll<{ question_id: string }>(
+      "SELECT DISTINCT question_id FROM question_attempts WHERE user_id = ? AND is_correct = 1",
+      userId
+    ),
+  ]);
+  const completedLessons = new Set(completedRows.map((r) => r.lesson_id));
+  const solvedQuestions = new Set(solvedRows.map((r) => r.question_id));
+  return computeRecommendationsFromState(topicPerf, completedLessons, solvedQuestions);
+}
+
+export async function getDailyChallengeForUser(
+  userId: string,
+  prefetchedStats?: { totalAttempts: number; solvedAttempts: number }
+): Promise<{
   date: string;
   question: Question;
   completed: boolean;
@@ -282,14 +332,19 @@ export async function getDailyChallengeForUser(userId: string): Promise<{
     };
   }
 
-  const stats = await dbGet<{ total: number | string; solved: number | string }>(
-    `SELECT COUNT(*) as total, SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) as solved
-     FROM question_attempts WHERE user_id = ?`,
-    userId
-  );
+  let totalAttempts = prefetchedStats?.totalAttempts;
+  let solvedAttempts = prefetchedStats?.solvedAttempts;
 
-  const totalAttempts = Number(stats?.total || 0);
-  const solvedAttempts = Number(stats?.solved || 0);
+  if (totalAttempts === undefined || solvedAttempts === undefined) {
+    const stats = await dbGet<{ total: number | string; solved: number | string }>(
+      `SELECT COUNT(*) as total, SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) as solved
+       FROM question_attempts WHERE user_id = ?`,
+      userId
+    );
+    totalAttempts = Number(stats?.total || 0);
+    solvedAttempts = Number(stats?.solved || 0);
+  }
+
   let targetDiff: Difficulty = "BEGINNER";
   if (totalAttempts >= 5) {
     const acc = solvedAttempts / totalAttempts;

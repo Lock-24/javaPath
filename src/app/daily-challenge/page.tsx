@@ -4,22 +4,33 @@ import React, { useEffect, useState } from "react";
 import { Calendar, CheckCircle2, Trophy } from "lucide-react";
 import type { Question } from "@/types";
 import { QuestionWorkspace } from "@/components/QuestionWorkspace";
+import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
 
 export default function DailyChallengePage() {
+  const cachedDash =
+    typeof window !== "undefined"
+      ? getTabCache<{
+          dailyChallenge?: { date: string; question: Question; completed: boolean; xpAwarded: number };
+          dailyHistory?: { challenge_date: string; question_id: string; completed: number; xp_awarded: number }[];
+        }>("dashboard", 120_000)
+      : null;
+
   const [challenge, setChallenge] = useState<{
     date: string;
     question: Question;
     completed: boolean;
     xpAwarded: number;
-  } | null>(null);
+  } | null>(cachedDash?.dailyChallenge ?? null);
   const [history, setHistory] = useState<
     { challenge_date: string; question_id: string; completed: number; xp_awarded: number }[]
-  >([]);
-  const [loading, setLoading] = useState(true);
+  >(cachedDash?.dailyHistory ?? []);
+  const [loading, setLoading] = useState(!cachedDash?.dailyChallenge);
 
   useEffect(() => {
-    fetch("/api/dashboard")
-      .then((r) => r.json())
+    fetchWithTabCache<{
+      dailyChallenge?: { date: string; question: Question; completed: boolean; xpAwarded: number };
+      dailyHistory?: { challenge_date: string; question_id: string; completed: number; xp_awarded: number }[];
+    }>("dashboard", () => fetch("/api/dashboard").then((r) => r.json()))
       .then((d) => {
         if (d.dailyChallenge) setChallenge(d.dailyChallenge);
         if (Array.isArray(d.dailyHistory)) setHistory(d.dailyHistory);

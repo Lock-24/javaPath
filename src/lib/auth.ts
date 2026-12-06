@@ -1,12 +1,22 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { cookies, headers } from "next/headers";
+import { NextResponse } from "next/server";
 import { dbGet, dbRun } from "./db";
+import { recordServerSpan } from "./perf-server";
 import { mirrorToSupabaseTable } from "./supabase-admin";
 import type { AccountStatus, UserProfile, UserRole } from "@/types";
 
 export const SESSION_COOKIE_NAME = "javapath_session";
 const DEMO_USER_ID = "demo-user-javapath";
+
+export const USER_PROFILE_COLUMNS =
+  "id, name, username, email, role, account_status, preferred_mode, theme, xp, streak, longest_streak, last_active_date, weekly_goal, created_at";
+
+const globalForAuth = globalThis as unknown as {
+  __jpDemoUserSeeded?: Promise<void>;
+  __jpEnvAdminSeeded?: Promise<void>;
+};
 
 export function hashPassword(password: string): string {
   return bcrypt.hashSync(password, 10);
@@ -62,29 +72,42 @@ export async function logPlatformActivity(
 
 export async function ensureDemoUser(): Promise<UserProfile> {
   const existing = await dbGet<Record<string, unknown>>(
-    "SELECT * FROM users WHERE id = ?",
+    `SELECT ${USER_PROFILE_COLUMNS} FROM users WHERE id = ?`,
     DEMO_USER_ID
   );
-
-  if (!existing) {
-    const hash = hashPassword("javapath123");
-    await dbRun(
-      `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme, xp, streak, longest_streak, weekly_goal)
-       VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 'GUIDED', 'light', 0, 0, 0, 25)
-       ON CONFLICT (id) DO NOTHING`,
-      DEMO_USER_ID,
-      "Alex (Learner)",
-      "alex_learner",
-      "demo@javapath.dev",
-      hash
-    );
+  if (existing) {
+    return mapUserRow(existing);
   }
 
+  const hash = hashPassword("javapath123");
+  await dbRun(
+    `INSERT INTO users (id, name, username, email, password_hash, role, account_status, preferred_mode, theme, xp, streak, longest_streak, weekly_goal)
+     VALUES (?, ?, ?, ?, ?, 'USER', 'ACTIVE', 'GUIDED', 'light', 0, 0, 0, 25)
+     ON CONFLICT (id) DO NOTHING`,
+    DEMO_USER_ID,
+    "Alex (Learner)",
+    "alex_learner",
+    "demo@javapath.dev",
+    hash
+  );
+
   const row = await dbGet<Record<string, unknown>>(
-    "SELECT * FROM users WHERE id = ?",
+    `SELECT ${USER_PROFILE_COLUMNS} FROM users WHERE id = ?`,
     DEMO_USER_ID
   );
   return mapUserRow(row as Record<string, unknown>);
+}
+
+export async function ensureDemoUserOnce(): Promise<void> {
+  if (!globalForAuth.__jpDemoUserSeeded) {
+    globalForAuth.__jpDemoUserSeeded = (async () => {
+      await ensureDemoUser();
+    })().catch((err) => {
+      globalForAuth.__jpDemoUserSeeded = undefined;
+      throw err;
+    });
+  }
+  await globalForAuth.__jpDemoUserSeeded;
 }
 
 export async function ensureEnvAdminIfConfigured(): Promise<void> {
@@ -109,11 +132,30 @@ export async function ensureEnvAdminIfConfigured(): Promise<void> {
     email,
     hashPassword(password)
   );
-  await logPlatformActivity(id, "ADMIN_PROVISIONED", `Admin account ${username} provisioned from server environment.`);
+  await logPlatformActivity(
+    id,
+    "ADMIN_PROVISIONED",
+    `Admin account ${username} provisioned from server environment.`
+  );
+}
+
+export async function ensureEnvAdminOnce(): Promise<void> {
+  if (!process.env.ADMIN_USERNAME?.trim() || !process.env.ADMIN_PASSWORD) return;
+  if (!globalForAuth.__jpEnvAdminSeeded) {
+    globalForAuth.__jpEnvAdminSeeded = ensureEnvAdminIfConfigured().catch((err) => {
+      globalForAuth.__jpEnvAdminSeeded = undefined;
+      throw err;
+    });
+  }
+  await globalForAuth.__jpEnvAdminSeeded;
+}
+
+export async function ensureBootstrapAccountsOnce(): Promise<void> {
+  await Promise.all([ensureDemoUserOnce(), ensureEnvAdminOnce()]);
 }
 
 export async function hasAnyAdminAccount(): Promise<boolean> {
-  await ensureEnvAdminIfConfigured();
+  await ensureEnvAdminOnce();
   const row = await dbGet("SELECT 1 as ok FROM users WHERE role = 'ADMIN' LIMIT 1");
   return Boolean(row);
 }
@@ -162,15 +204,20 @@ export async function extractRequestSessionToken(): Promise<string | null> {
 }
 
 export async function getStrictAuthenticatedUser(): Promise<UserProfile | null> {
+  const t0 = performance.now();
   try {
     const token = await extractRequestSessionToken();
     if (!token) return null;
 
     const nowIso = new Date().toISOString();
     const row = await dbGet<Record<string, unknown>>(
-      `SELECT u.* FROM users u
-       JOIN sessions s ON s.user_id = u.id
-       WHERE s.token = ? AND s.expires_at > ?`,
+      `SELECT u.id, u.name, u.username, u.email, u.role, u.account_status,
+              u.preferred_mode, u.theme, u.xp, u.streak, u.longest_streak,
+              u.last_active_date, u.weekly_goal, u.created_at
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.token = ? AND s.expires_at > ?
+       LIMIT 1`,
       token,
       nowIso
     );
@@ -181,6 +228,8 @@ export async function getStrictAuthenticatedUser(): Promise<UserProfile | null> 
     return mapped;
   } catch {
     return null;
+  } finally {
+    recordServerSpan("auth", performance.now() - t0);
   }
 }
 
@@ -192,6 +241,28 @@ export async function requireAdminUser(): Promise<UserProfile | null> {
   const user = await getStrictAuthenticatedUser();
   if (!user || user.role !== "ADMIN") return null;
   return user;
+}
+
+/**
+ * Single-query authentication + role verification for admin API routes.
+ */
+export async function requireAdminContext(): Promise<
+  | { admin: UserProfile; errorResponse?: never }
+  | { admin?: never; errorResponse: NextResponse }
+> {
+  const user = await getStrictAuthenticatedUser();
+  if (!user) {
+    return { errorResponse: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
+  }
+  if (user.role !== "ADMIN") {
+    return {
+      errorResponse: NextResponse.json(
+        { error: "Forbidden: Admin privileges required." },
+        { status: 403 }
+      ),
+    };
+  }
+  return { admin: user };
 }
 
 export async function deleteSession(token: string): Promise<void> {

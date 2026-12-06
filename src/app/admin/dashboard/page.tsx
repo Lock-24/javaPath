@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { measureClientPerf } from "@/lib/perf";
+import { fetchWithTabCache, getTabCache, invalidateTabCache } from "@/lib/tab-cache";
 import {
   LayoutDashboard,
   Users,
@@ -64,29 +66,37 @@ interface ManagedUser extends UserProfile {
   questionsSolved: number;
 }
 
+interface AdminOverviewData {
+  admin: UserProfile;
+  metrics: Record<string, number>;
+  recentUsers: Record<string, unknown>[];
+  recentActivity: Record<string, unknown>[];
+  studentProgress: Record<string, unknown>[];
+  dailyActivityChart: { activity_date: string; solved: number; lessons: number; xp: number }[];
+}
+
 export default function AdminDashboardPage() {
   const router = useRouter();
   const { clearSession } = useAuth();
   const [tab, setTab] = useState<AdminTab>("overview");
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [authState, setAuthState] = useState<"LOADING" | "ADMIN" | "FORBIDDEN" | "UNAUTHENTICATED">("LOADING");
-  const [notice, setNotice] = useState("");
-
   // Overview state
-  const [overview, setOverview] = useState<{
-    admin: UserProfile;
-    metrics: Record<string, number>;
-    recentUsers: Record<string, unknown>[];
-    recentActivity: Record<string, unknown>[];
-    studentProgress: Record<string, unknown>[];
-    dailyActivityChart: { activity_date: string; solved: number; lessons: number; xp: number }[];
-  } | null>(null);
+  const initialOverview =
+    typeof window !== "undefined" ? getTabCache<AdminOverviewData>("admin-overview", 45_000) : null;
+  const [authState, setAuthState] = useState<"LOADING" | "ADMIN" | "FORBIDDEN" | "UNAUTHENTICATED">(
+    initialOverview ? "ADMIN" : "LOADING"
+  );
+  const [notice, setNotice] = useState("");
+  const [overview, setOverview] = useState<AdminOverviewData | null>(initialOverview);
 
   // Users state
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [userSearch, setUserSearch] = useState("");
+  const [debouncedUserSearch, setDebouncedUserSearch] = useState("");
   const [userRoleFilter, setUserRoleFilter] = useState("ALL");
   const [userStatusFilter, setUserStatusFilter] = useState("ALL");
+  const [userPage, setUserPage] = useState(1);
+  const [userPagination, setUserPagination] = useState({ page: 1, pageSize: 20, total: 0, totalPages: 1 });
   const [selectedUser, setSelectedUser] = useState<ManagedUser | null>(null);
   const [newUserModal, setNewUserModal] = useState(false);
   const [newUserForm, setNewUserForm] = useState({
@@ -102,6 +112,11 @@ export default function AdminDashboardPage() {
   const [lessons, setLessons] = useState<Record<string, unknown>[]>([]);
   const [questions, setQuestions] = useState<Record<string, unknown>[]>([]);
   const [contentSearch, setContentSearch] = useState("");
+  const [contentPage, setContentPage] = useState(1);
+  const contentLoadedRef = useRef(false);
+  const announcementsLoadedRef = useRef(false);
+  const feedbackLoadedRef = useRef(false);
+  const settingsLoadedRef = useRef(false);
   const [newContentForm, setNewContentForm] = useState({
     title: "",
     description: "",
@@ -116,84 +131,117 @@ export default function AdminDashboardPage() {
   const [reports, setReports] = useState<Record<string, unknown>[]>([]);
   const [settings, setSettings] = useState<Record<string, string>>({});
 
-  async function loadOverview() {
+  const loadOverview = useCallback(async (force = false) => {
     initTabFetchInterceptor();
-    const res = await fetch("/api/admin/overview");
-    if (res.status === 401) {
-      setAuthState("UNAUTHENTICATED");
-      router.replace("/admin/login?redirect=/admin/dashboard");
-      return;
+    const t0 = performance.now();
+    const data = await fetchWithTabCache(
+      "admin-overview",
+      async () => {
+        const res = await fetch("/api/admin/overview", { cache: "no-store" });
+        if (res.status === 401) throw new Error("UNAUTHORIZED");
+        if (res.status === 403) throw new Error("FORBIDDEN");
+        return res.json();
+      },
+      { ttlMs: 45_000, force }
+    ).catch((err: Error) => {
+      if (err.message === "UNAUTHORIZED") {
+        setAuthState("UNAUTHENTICATED");
+        router.replace("/admin/login?redirect=/admin/dashboard");
+      } else if (err.message === "FORBIDDEN") {
+        setAuthState("FORBIDDEN");
+      }
+      return null;
+    });
+    if (data) {
+      measureClientPerf("adminOverviewFetchMs", performance.now() - t0);
+      setOverview(data);
+      setAuthState("ADMIN");
     }
-    if (res.status === 403) {
-      setAuthState("FORBIDDEN");
-      return;
-    }
-    const data = await res.json();
-    setOverview(data);
-    setAuthState("ADMIN");
-  }
+  }, [router]);
 
-  async function loadUsers() {
+  const loadUsers = useCallback(async () => {
     const params = new URLSearchParams({
-      search: userSearch,
+      search: debouncedUserSearch,
       role: userRoleFilter,
       status: userStatusFilter,
+      page: String(userPage),
+      pageSize: "20",
     });
     const res = await fetch(`/api/admin/users?${params.toString()}`);
     if (res.ok) {
       const d = await res.json();
       setUsers(d.users || []);
+      if (d.pagination) setUserPagination(d.pagination);
     }
-  }
+  }, [debouncedUserSearch, userRoleFilter, userStatusFilter, userPage]);
 
-  async function loadContent() {
+  async function loadContent(force = false) {
+    if (!force && contentLoadedRef.current) return;
     const res = await fetch("/api/admin/content");
     if (res.ok) {
       const d = await res.json();
       setModules(d.modules || []);
       setLessons(d.lessons || []);
       setQuestions(d.questions || []);
+      contentLoadedRef.current = true;
     }
   }
 
-  async function loadAnnouncements() {
+  async function loadAnnouncements(force = false) {
+    if (!force && announcementsLoadedRef.current) return;
     const res = await fetch("/api/admin/announcements?all=1");
     if (res.ok) {
       const d = await res.json();
       setAnnouncements(d.announcements || []);
+      announcementsLoadedRef.current = true;
     }
   }
 
-  async function loadFeedback() {
+  async function loadFeedback(force = false) {
+    if (!force && feedbackLoadedRef.current) return;
     const res = await fetch("/api/admin/feedback");
     if (res.ok) {
       const d = await res.json();
       setReports(d.reports || []);
+      feedbackLoadedRef.current = true;
     }
   }
 
-  async function loadSettings() {
+  async function loadSettings(force = false) {
+    if (!force && settingsLoadedRef.current) return;
     const res = await fetch("/api/admin/settings");
     if (res.ok) {
       const d = await res.json();
       setSettings(d.settings || {});
+      settingsLoadedRef.current = true;
     }
   }
 
   useEffect(() => {
-    loadOverview();
-  }, []);
+    const t = setTimeout(() => {
+      setDebouncedUserSearch(userSearch);
+      setUserPage(1);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [userSearch]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => loadOverview());
+  }, [loadOverview]);
 
   useEffect(() => {
     if (authState !== "ADMIN") return;
-    if (tab === "users") loadUsers();
-    if (tab === "courses" || tab === "lessons" || tab === "exercises") loadContent();
-    if (tab === "announcements") loadAnnouncements();
-    if (tab === "feedback") loadFeedback();
-    if (tab === "settings" || tab === "ai") loadSettings();
-  }, [authState, tab, userSearch, userRoleFilter, userStatusFilter]);
+    void Promise.resolve().then(() => {
+      if (tab === "users") return loadUsers();
+      if (tab === "courses" || tab === "lessons" || tab === "exercises") return loadContent();
+      if (tab === "announcements") return loadAnnouncements();
+      if (tab === "feedback") return loadFeedback();
+      if (tab === "settings" || tab === "ai") return loadSettings();
+    });
+  }, [authState, tab, loadUsers]);
 
   async function handleLogout() {
+    invalidateTabCache();
     await clearSession();
     router.replace("/admin/login");
   }
@@ -203,10 +251,42 @@ export default function AdminDashboardPage() {
     setTimeout(() => setNotice(""), 3000);
   }
 
+  const CONTENT_PAGE_SIZE = 20;
+  const contentList = useMemo(() => {
+    const raw = tab === "courses" ? modules : tab === "lessons" ? lessons : questions;
+    if (!contentSearch) return raw;
+    const s = contentSearch.toLowerCase();
+    return raw.filter((item) => `${item.title} ${item.id}`.toLowerCase().includes(s));
+  }, [tab, modules, lessons, questions, contentSearch]);
+  const contentTotalPages = Math.max(1, Math.ceil(contentList.length / CONTENT_PAGE_SIZE));
+  const safeContentPage = Math.min(contentPage, contentTotalPages);
+  const paginatedContent = useMemo(
+    () =>
+      contentList.slice(
+        (safeContentPage - 1) * CONTENT_PAGE_SIZE,
+        safeContentPage * CONTENT_PAGE_SIZE
+      ),
+    [contentList, safeContentPage]
+  );
+
   if (authState === "LOADING") {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-[var(--text-secondary)]">
-        Verifying administrator permissions...
+      <div className="min-h-screen flex">
+        <aside className="hidden lg:block w-64 shrink-0 border-r border-[var(--border-color)] bg-[var(--bg-card)] p-4 space-y-3 animate-pulse">
+          <div className="h-10 rounded-xl bg-[var(--bg-secondary)]" />
+          {[1, 2, 3, 4, 5, 6].map((i) => (
+            <div key={i} className="h-9 rounded-xl bg-[var(--bg-secondary)]" />
+          ))}
+        </aside>
+        <main className="flex-1 p-6 lg:p-8 space-y-6 animate-pulse">
+          <div className="h-12 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+            ))}
+          </div>
+          <div className="h-64 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+        </main>
       </div>
     );
   }
@@ -285,6 +365,7 @@ export default function AdminDashboardPage() {
                 type="button"
                 onClick={() => {
                   setTab(item.id);
+                  setContentPage(1);
                   setSidebarOpen(false);
                 }}
                 className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13px] font-medium transition text-left ${
@@ -476,7 +557,10 @@ export default function AdminDashboardPage() {
                   </div>
                   <select
                     value={userRoleFilter}
-                    onChange={(e) => setUserRoleFilter(e.target.value)}
+                    onChange={(e) => {
+                      setUserRoleFilter(e.target.value);
+                      setUserPage(1);
+                    }}
                     className="px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs"
                   >
                     <option value="ALL">All Roles</option>
@@ -485,7 +569,10 @@ export default function AdminDashboardPage() {
                   </select>
                   <select
                     value={userStatusFilter}
-                    onChange={(e) => setUserStatusFilter(e.target.value)}
+                    onChange={(e) => {
+                      setUserStatusFilter(e.target.value);
+                      setUserPage(1);
+                    }}
                     className="px-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs"
                   >
                     <option value="ALL">All Statuses</option>
@@ -686,6 +773,32 @@ export default function AdminDashboardPage() {
                 </table>
               </div>
 
+              {userPagination.totalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                  <span>
+                    Page {userPagination.page} of {userPagination.totalPages} ({userPagination.total} users)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={userPage <= 1}
+                      onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] disabled:opacity-40 hover:border-[var(--accent-primary)]"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={userPage >= userPagination.totalPages}
+                      onClick={() => setUserPage((p) => Math.min(userPagination.totalPages, p + 1))}
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] disabled:opacity-40 hover:border-[var(--accent-primary)]"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {selectedUser && (
                 <div className="p-5 rounded-2xl jp-card flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1 text-xs">
@@ -723,7 +836,10 @@ export default function AdminDashboardPage() {
                   <input
                     type="text"
                     value={contentSearch}
-                    onChange={(e) => setContentSearch(e.target.value)}
+                    onChange={(e) => {
+                      setContentSearch(e.target.value);
+                      setContentPage(1);
+                    }}
                     placeholder={`Search ${tab}...`}
                     className="w-full pl-9 pr-3 py-2 rounded-xl bg-[var(--bg-primary)] border border-[var(--border-color)] text-xs"
                   />
@@ -743,7 +859,7 @@ export default function AdminDashboardPage() {
                   });
                   flash(`Created new ${entity.toLowerCase()}: ${newContentForm.title}`);
                   setNewContentForm({ ...newContentForm, title: "", description: "" });
-                  loadContent();
+                  loadContent(true);
                 }}
                 className="p-5 rounded-2xl jp-card grid grid-cols-1 md:grid-cols-4 gap-3"
               >
@@ -779,14 +895,7 @@ export default function AdminDashboardPage() {
               </form>
 
               <div className="rounded-2xl jp-card divide-y divide-[var(--border-color)]">
-                {(tab === "courses" ? modules : tab === "lessons" ? lessons : questions)
-                  .filter((item) =>
-                    !contentSearch
-                      ? true
-                      : `${item.title} ${item.id}`.toLowerCase().includes(contentSearch.toLowerCase())
-                  )
-                  .slice(0, 40)
-                  .map((item) => {
+                {paginatedContent.map((item) => {
                     const entity =
                       tab === "courses" ? "MODULE" : tab === "lessons" ? "LESSON" : "QUESTION";
                     const published = Boolean(item.published);
@@ -814,7 +923,7 @@ export default function AdminDashboardPage() {
                                   published: !published,
                                 }),
                               });
-                              loadContent();
+                              loadContent(true);
                             }}
                             className={`inline-flex items-center gap-1 px-3 py-1 rounded-full font-semibold ${
                               published
@@ -831,7 +940,7 @@ export default function AdminDashboardPage() {
                               await fetch(`/api/admin/content?entity=${entity}&id=${item.id}`, {
                                 method: "DELETE",
                               });
-                              loadContent();
+                              loadContent(true);
                             }}
                             className="p-1.5 rounded-lg border border-red-500/25 text-[var(--error)]"
                           >
@@ -842,6 +951,32 @@ export default function AdminDashboardPage() {
                     );
                   })}
               </div>
+
+              {contentTotalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                  <span>
+                    Page {safeContentPage} of {contentTotalPages} ({contentList.length} items)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeContentPage <= 1}
+                      onClick={() => setContentPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] disabled:opacity-40 hover:border-[var(--accent-primary)]"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeContentPage >= contentTotalPages}
+                      onClick={() => setContentPage((p) => Math.min(contentTotalPages, p + 1))}
+                      className="px-3 py-1.5 rounded-lg border border-[var(--border-color)] disabled:opacity-40 hover:border-[var(--accent-primary)]"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -891,7 +1026,7 @@ export default function AdminDashboardPage() {
                   });
                   setNewAnn({ title: "", description: "" });
                   flash("Announcement published to students.");
-                  loadAnnouncements();
+                  loadAnnouncements(true);
                 }}
                 className="p-5 rounded-2xl jp-card space-y-3"
               >
@@ -930,7 +1065,7 @@ export default function AdminDashboardPage() {
                       type="button"
                       onClick={async () => {
                         await fetch(`/api/admin/announcements?id=${a.id}`, { method: "DELETE" });
-                        loadAnnouncements();
+                        loadAnnouncements(true);
                       }}
                       className="p-1.5 rounded-lg border border-red-500/25 text-[var(--error)]"
                     >
@@ -962,7 +1097,7 @@ export default function AdminDashboardPage() {
                             headers: { "Content-Type": "application/json" },
                             body: JSON.stringify({ id: r.id, status: e.target.value }),
                           });
-                          loadFeedback();
+                          loadFeedback(true);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-[var(--bg-primary)] border border-[var(--border-color)] font-semibold"
                       >

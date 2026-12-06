@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   Play,
   Send,
@@ -16,9 +17,28 @@ import {
 } from "lucide-react";
 import type { Question } from "@/types";
 import { isCodingFormat } from "@/data/questions";
-import { JavaEditor } from "./JavaEditor";
-import { AiTutorWidget } from "./AiTutorWidget";
 import { enqueueOfflineSyncEvent } from "@/lib/offline/indexeddb";
+import { invalidateTabCache } from "@/lib/tab-cache";
+
+const JavaEditor = dynamic(
+  () => import("./JavaEditor").then((m) => m.JavaEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[360px] rounded-xl border border-[#242938] bg-[#0d1117] animate-pulse" />
+    ),
+  }
+);
+
+const AiTutorWidget = dynamic(
+  () => import("./AiTutorWidget").then((m) => m.AiTutorWidget),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-64 rounded-2xl jp-card animate-pulse" />
+    ),
+  }
+);
 
 interface SubmissionHistoryItem {
   id: string;
@@ -187,6 +207,7 @@ export function QuestionWorkspace({
       });
       const data = await res.json();
       setSubmitResult(data);
+      if (res.ok) invalidateTabCache("dashboard");
       if (coding) {
         const draftRes = await fetch(`/api/questions/draft?questionId=${question.id}`);
         const draftData = await draftRes.json();

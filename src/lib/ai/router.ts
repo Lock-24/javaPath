@@ -17,6 +17,33 @@ import type {
 } from "./types";
 
 const CLIENT_GEMINI_TIMEOUT_MS = 14_000;
+let geminiStatusCache: { available: boolean; checkedAt: number } | null = null;
+let geminiStatusInflight: Promise<boolean> | null = null;
+
+async function checkGeminiAvailable(): Promise<boolean> {
+  const now = Date.now();
+  if (geminiStatusCache && now - geminiStatusCache.checkedAt < 60_000) {
+    return geminiStatusCache.available;
+  }
+  if (geminiStatusInflight) return geminiStatusInflight;
+  geminiStatusInflight = (async () => {
+    try {
+      const res = await fetch("/api/ai-tutor/status", { cache: "no-store" });
+      if (res.ok) {
+        const data = (await res.json()) as { geminiConfigured?: boolean };
+        const avail = Boolean(data.geminiConfigured);
+        geminiStatusCache = { available: avail, checkedAt: Date.now() };
+        return avail;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      geminiStatusInflight = null;
+    }
+  })();
+  return geminiStatusInflight;
+}
 
 export async function resolveEffectiveStatus(
   settingsOverride?: AiSettings,
@@ -47,15 +74,7 @@ export async function resolveEffectiveStatus(
 
   let geminiAvailable = false;
   if (online && settings.geminiEnabled) {
-    try {
-      const res = await fetch("/api/ai-tutor/status", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as { geminiConfigured?: boolean };
-        geminiAvailable = Boolean(data.geminiConfigured);
-      }
-    } catch {
-      geminiAvailable = false;
-    }
+    geminiAvailable = await checkGeminiAvailable();
   }
 
   if (settings.selectionMode === "GEMINI") {

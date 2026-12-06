@@ -1,8 +1,18 @@
 "use client";
 
 import React, { useState } from "react";
+import dynamic from "next/dynamic";
 import { Play, RotateCcw, Bookmark, Terminal } from "lucide-react";
-import { JavaEditor } from "@/components/JavaEditor";
+
+const JavaEditor = dynamic(
+  () => import("@/components/JavaEditor").then((m) => m.JavaEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[420px] rounded-xl border border-[#242938] bg-[#0d1117] animate-pulse" />
+    ),
+  }
+);
 
 const STARTER = `import java.util.Scanner;
 

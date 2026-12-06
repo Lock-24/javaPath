@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { dbAll, dbRun } from "@/lib/db";
-import {
-  getStrictAuthenticatedUser,
-  logPlatformActivity,
-  requireAdminUser,
-} from "@/lib/auth";
+import { withServerTiming } from "@/lib/perf-server";
+import { logPlatformActivity, requireAdminContext } from "@/lib/auth";
+
 
 const DEFAULT_SETTINGS: Record<string, string> = {
   allow_registration: "true",
@@ -16,46 +14,53 @@ const DEFAULT_SETTINGS: Record<string, string> = {
 };
 
 export async function GET() {
-  const sessionUser = await getStrictAuthenticatedUser();
-  if (!sessionUser) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const admin = await requireAdminUser();
-  if (!admin) return NextResponse.json({ error: "Forbidden: Admin privileges required." }, { status: 403 });
+  return withServerTiming("api/admin/settings#GET", async () => {
+    const auth = await requireAdminContext();
+    if (auth.errorResponse) return auth.errorResponse;
 
-  const rows = await dbAll<{ key: string; value: string }>(
-    "SELECT key, value FROM platform_settings"
-  );
-  const merged = { ...DEFAULT_SETTINGS };
-  for (const r of rows) merged[r.key] = r.value;
+    const rows = await dbAll<{ key: string; value: string }>(
+      "SELECT key, value FROM platform_settings"
+    );
+    const merged = { ...DEFAULT_SETTINGS };
+    for (const r of rows) merged[r.key] = r.value;
 
-  return NextResponse.json({ settings: merged });
+    return NextResponse.json({ settings: merged });
+  });
 }
 
 export async function POST(req: NextRequest) {
-  const sessionUser = await getStrictAuthenticatedUser();
-  if (!sessionUser) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const admin = await requireAdminUser();
-  if (!admin) return NextResponse.json({ error: "Forbidden: Admin privileges required." }, { status: 403 });
+  return withServerTiming("api/admin/settings#POST", async () => {
+    const auth = await requireAdminContext();
+    if (auth.errorResponse) return auth.errorResponse;
+    const { admin } = auth;
 
-  const body = (await req.json()) as { settings: Record<string, string> };
-  const nowIso = new Date().toISOString();
+    const body = (await req.json()) as { settings: Record<string, string> };
+    const nowIso = new Date().toISOString();
 
-  for (const [k, v] of Object.entries(body.settings || {})) {
-    if (k in DEFAULT_SETTINGS) {
-      await dbRun(
-        `INSERT INTO platform_settings (key, value, updated_by, updated_at)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET
-           value = excluded.value,
-           updated_by = excluded.updated_by,
-           updated_at = excluded.updated_at`,
-        k,
-        String(v),
-        admin.id,
-        nowIso
-      );
+    const ops: Promise<void>[] = [];
+    for (const [k, v] of Object.entries(body.settings || {})) {
+      if (k in DEFAULT_SETTINGS) {
+        ops.push(
+          dbRun(
+            `INSERT INTO platform_settings (key, value, updated_by, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(key) DO UPDATE SET
+               value = excluded.value,
+               updated_by = excluded.updated_by,
+               updated_at = excluded.updated_at`,
+            k,
+            String(v),
+            admin.id,
+            nowIso
+          )
+        );
+      }
     }
-  }
+    ops.push(
+      logPlatformActivity(admin.id, "PLATFORM_SETTINGS_UPDATED", "Updated platform & AI configuration.")
+    );
+    await Promise.all(ops);
 
-  await logPlatformActivity(admin.id, "PLATFORM_SETTINGS_UPDATED", "Updated platform & AI configuration.");
-  return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true });
+  });
 }

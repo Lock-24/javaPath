@@ -3,24 +3,41 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { CURRICULUM_MODULES } from "@/data/curriculum";
+import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
 import { CheckCircle2, Circle, Lock, Unlock, Award, BookOpen, ChevronRight } from "lucide-react";
 
 export default function GuidedLearningPage() {
-  const [completedLessons, setCompletedLessons] = useState<Set<string>>(new Set());
+  const [completedLessons, setCompletedLessons] = useState<Set<string>>(() => {
+    const cached =
+      typeof window !== "undefined"
+        ? getTabCache<{ progress?: { completed: number; lesson_id: string }[] }>("lessons-progress", 120_000)
+        : null;
+    if (Array.isArray(cached?.progress)) {
+      return new Set(cached.progress.filter((p) => p.completed === 1).map((p) => p.lesson_id));
+    }
+    const dash =
+      typeof window !== "undefined"
+        ? getTabCache<{ completedLessonIds?: string[] }>("dashboard", 120_000)
+        : null;
+    return new Set(dash?.completedLessonIds ?? []);
+  });
   const [strictProgression, setStrictProgression] = useState(false);
   const [expandedModule, setExpandedModule] = useState<string>("mod-01");
 
   useEffect(() => {
-    fetch("/api/lessons/progress")
-      .then((r) => r.json())
+    fetchWithTabCache<{ progress?: { completed: number; lesson_id: string }[] }>(
+      "lessons-progress",
+      () => fetch("/api/lessons/progress").then((r) => r.json())
+    )
       .then((d) => {
         if (Array.isArray(d.progress)) {
           const done = new Set<string>(
-            d.progress.filter((p: { completed: number }) => p.completed === 1).map((p: { lesson_id: string }) => p.lesson_id)
+            d.progress.filter((p) => p.completed === 1).map((p) => p.lesson_id)
           );
           setCompletedLessons(done);
         }
-      });
+      })
+      .catch(() => {});
   }, []);
 
   const isModuleCompleted = (moduleId: string) => {

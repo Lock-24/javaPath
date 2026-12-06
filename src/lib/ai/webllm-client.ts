@@ -93,6 +93,14 @@ export function isLocalEngineReady(modelId?: string): boolean {
 export async function hasModelCachedInBrowser(modelId: string): Promise<boolean> {
   if (typeof window === "undefined") return false;
   try {
+    // Fast pre-check via CacheStorage so the 5.9 MB @mlc-ai/web-llm bundle is never
+    // downloaded on pages where the user has not cached any local WebLLM model.
+    if ("caches" in window) {
+      const keys = await window.caches.keys();
+      if (!keys.some((k) => k.toLowerCase().includes("webllm"))) {
+        return false;
+      }
+    }
     const webllm = await import("@mlc-ai/web-llm");
     return await webllm.hasModelInCache(modelId);
   } catch {

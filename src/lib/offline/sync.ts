@@ -1,23 +1,41 @@
 "use client";
 
-import { CURRICULUM_MODULES } from "@/data/curriculum";
-import { ALL_LESSONS } from "@/data/lessons";
-import { ALL_QUESTIONS } from "@/data/questions";
 import {
   getQueuedSyncEvents,
+  idbGet,
   idbSet,
   removeQueuedSyncEvent,
 } from "./indexeddb";
 
+const CACHE_VERSION = "v1";
 let syncInProgress = false;
+let swInitialized = false;
 
+/**
+ * Lazily caches curriculum/lesson/question datasets into IndexedDB during browser idle time,
+ * avoiding static bundling of 250+ KB of data into the root AppShell layout.
+ */
 export async function cacheLearningResourcesOffline(): Promise<void> {
-  await Promise.all([
-    idbSet("cached_curriculum", CURRICULUM_MODULES),
-    idbSet("cached_lessons", ALL_LESSONS),
-    idbSet("cached_questions", ALL_QUESTIONS),
-    idbSet("cached_at", new Date().toISOString()),
-  ]);
+  try {
+    const existingVer = await idbGet<string>("cached_version");
+    if (existingVer === CACHE_VERSION) return;
+
+    const [{ CURRICULUM_MODULES }, { ALL_LESSONS }, { ALL_QUESTIONS }] = await Promise.all([
+      import("@/data/curriculum"),
+      import("@/data/lessons"),
+      import("@/data/questions"),
+    ]);
+
+    await Promise.all([
+      idbSet("cached_curriculum", CURRICULUM_MODULES),
+      idbSet("cached_lessons", ALL_LESSONS),
+      idbSet("cached_questions", ALL_QUESTIONS),
+      idbSet("cached_version", CACHE_VERSION),
+      idbSet("cached_at", new Date().toISOString()),
+    ]);
+  } catch {
+    // ignore background caching failures
+  }
 }
 
 export async function flushOfflineProgressQueue(): Promise<{
@@ -64,7 +82,8 @@ export async function flushOfflineProgressQueue(): Promise<{
 }
 
 export function registerServiceWorkerAndSync(): void {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || swInitialized) return;
+  swInitialized = true;
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {
@@ -72,8 +91,18 @@ export function registerServiceWorkerAndSync(): void {
     });
   }
 
-  cacheLearningResourcesOffline();
   flushOfflineProgressQueue();
+
+  const scheduleCache = () => {
+    cacheLearningResourcesOffline();
+  };
+
+  if ("requestIdleCallback" in window) {
+    (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number })
+      .requestIdleCallback(scheduleCache, { timeout: 4000 });
+  } else {
+    setTimeout(scheduleCache, 2500);
+  }
 
   window.addEventListener("online", () => {
     flushOfflineProgressQueue();

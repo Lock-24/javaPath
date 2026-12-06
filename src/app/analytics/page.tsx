@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { BarChart3, Trophy, Flame, Clock, Target } from "lucide-react";
+import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
 
 interface AnalyticsData {
   user: { xp: number; streak: number; longestStreak: number; weeklyGoal: number };
@@ -49,16 +50,31 @@ interface AnalyticsData {
 }
 
 export default function AnalyticsPage() {
-  const [data, setData] = useState<AnalyticsData | null>(null);
+  const [data, setData] = useState<AnalyticsData | null>(() =>
+    typeof window !== "undefined" ? getTabCache<AnalyticsData>("dashboard", 120_000) : null
+  );
 
   useEffect(() => {
-    fetch("/api/dashboard")
-      .then((r) => r.json())
-      .then((d) => setData(d));
+    fetchWithTabCache<AnalyticsData>("dashboard", () =>
+      fetch("/api/dashboard").then((r) => r.json())
+    )
+      .then((d) => {
+        if (d?.stats) setData(d);
+      })
+      .catch(() => {});
   }, []);
 
   if (!data) {
-    return <div className="p-8 text-sm text-[var(--text-secondary)]">Loading analytics...</div>;
+    return (
+      <div className="space-y-6 animate-pulse">
+        <div className="h-14 w-80 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)]" />
+          ))}
+        </div>
+      </div>
+    );
   }
 
   return (

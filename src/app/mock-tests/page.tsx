@@ -1,11 +1,22 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { ClipboardCheck, Clock, CheckCircle2, XCircle } from "lucide-react";
 import { CURRICULUM_MODULES } from "@/data/curriculum";
 import { isCodingFormat } from "@/data/questions";
-import { JavaEditor } from "@/components/JavaEditor";
+import { invalidateTabCache } from "@/lib/tab-cache";
 import type { Question } from "@/types";
+
+const JavaEditor = dynamic(
+  () => import("@/components/JavaEditor").then((m) => m.JavaEditor),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="h-[240px] rounded-xl border border-[#242938] bg-[#0d1117] animate-pulse" />
+    ),
+  }
+);
 
 interface MockHistoryItem {
   id: string;
@@ -111,6 +122,7 @@ export default function MockTestsPage() {
       });
       const data = await res.json();
       setResult(data);
+      if (res.ok) invalidateTabCache("dashboard");
       setActiveQuestions([]);
       loadHistory();
     } finally {
