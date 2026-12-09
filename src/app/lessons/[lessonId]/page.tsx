@@ -18,14 +18,15 @@ import {
 } from "lucide-react";
 import { CURRICULUM_MODULES } from "@/data/curriculum";
 import { ALL_LESSONS, getLessonById } from "@/data/lessons";
-import { getQuestionById } from "@/data/questions";
 import { enqueueOfflineSyncEvent } from "@/lib/offline/indexeddb";
 import { fetchWithTabCache, invalidateTabCache } from "@/lib/tab-cache";
+import type { QuestionSummary } from "@/lib/question-utils";
 
 export default function LessonPage() {
   const params = useParams<{ lessonId: string }>();
   const lesson = getLessonById(params.lessonId);
   const [completedIds, setCompletedIds] = useState<Set<string>>(new Set());
+  const [questionMap, setQuestionMap] = useState<Map<string, QuestionSummary>>(new Map());
   const [bookmarked, setBookmarked] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
@@ -54,6 +55,16 @@ export default function LessonPage() {
           setBookmarked(
             d.bookmarks.some((b: { item_id: string }) => b.item_id === lesson.id)
           );
+        }
+      })
+      .catch(() => {});
+
+    fetchWithTabCache<{ questions?: QuestionSummary[] }>("questions-catalog", () =>
+      fetch("/api/questions").then((r) => r.json())
+    )
+      .then((d) => {
+        if (Array.isArray(d?.questions)) {
+          setQuestionMap(new Map(d.questions.map((q) => [q.id, q])));
         }
       })
       .catch(() => {});
@@ -399,15 +410,14 @@ export default function LessonPage() {
           </h2>
           <div className="flex flex-wrap gap-2.5">
             {lesson.relatedQuestionIds.map((qid) => {
-              const q = getQuestionById(qid);
-              if (!q) return null;
+              const q = questionMap.get(qid);
               return (
                 <Link
                   key={qid}
                   href={`/practice/${qid}`}
                   className="px-4 py-2 rounded-xl border border-[var(--border-color)] bg-[var(--bg-secondary)] hover:border-[var(--accent-primary)] text-xs font-semibold transition"
                 >
-                  {q.title} ({q.difficulty})
+                  {q ? `${q.title} (${q.difficulty})` : qid}
                 </Link>
               );
             })}

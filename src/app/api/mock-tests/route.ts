@@ -4,6 +4,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { dbAll, dbRun } from "@/lib/db";
 import { withServerTiming } from "@/lib/perf-server";
 import { ALL_QUESTIONS, getQuestionById } from "@/data/questions";
+import { toPublicQuestion } from "@/lib/question-sanitizer";
 import { evaluateJavaTestCases } from "@/lib/java-runner";
 import { awardXpAndActivity } from "@/lib/progress";
 
@@ -67,7 +68,7 @@ export async function POST(req: NextRequest) {
         if (nonCoding.length > 0) pool = nonCoding;
       }
 
-      const selected = shuffle(pool).slice(0, count);
+      const selected = shuffle(pool).slice(0, count).map(toPublicQuestion);
       return NextResponse.json({
         questions: selected,
         durationSeconds: selected.length * 90,

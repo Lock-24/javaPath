@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Calendar, CheckCircle2, Trophy } from "lucide-react";
-import type { Question } from "@/types";
+import type { PublicQuestion } from "@/lib/question-utils";
 import { QuestionWorkspace } from "@/components/QuestionWorkspace";
 import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
 
@@ -10,14 +10,14 @@ export default function DailyChallengePage() {
   const cachedDash =
     typeof window !== "undefined"
       ? getTabCache<{
-          dailyChallenge?: { date: string; question: Question; completed: boolean; xpAwarded: number };
+          dailyChallenge?: { date: string; question: PublicQuestion; completed: boolean; xpAwarded: number };
           dailyHistory?: { challenge_date: string; question_id: string; completed: number; xp_awarded: number }[];
         }>("dashboard", 120_000)
       : null;
 
   const [challenge, setChallenge] = useState<{
     date: string;
-    question: Question;
+    question: PublicQuestion;
     completed: boolean;
     xpAwarded: number;
   } | null>(cachedDash?.dailyChallenge ?? null);
@@ -28,7 +28,7 @@ export default function DailyChallengePage() {
 
   useEffect(() => {
     fetchWithTabCache<{
-      dailyChallenge?: { date: string; question: Question; completed: boolean; xpAwarded: number };
+      dailyChallenge?: { date: string; question: PublicQuestion; completed: boolean; xpAwarded: number };
       dailyHistory?: { challenge_date: string; question_id: string; completed: number; xp_awarded: number }[];
     }>("dashboard", () => fetch("/api/dashboard").then((r) => r.json()))
       .then((d) => {
@@ -68,7 +68,7 @@ export default function DailyChallengePage() {
         </div>
       </div>
 
-      <QuestionWorkspace question={challenge.question} mode="PRACTICE" />
+      <QuestionWorkspace key={challenge.question.id} question={challenge.question} mode="PRACTICE" />
 
       {history.length > 0 && (
         <div className="p-5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] space-y-3">

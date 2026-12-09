@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runJavaCode } from "@/lib/java-runner";
+import { getSandboxCapabilities, runJavaCode } from "@/lib/java-runner";
 import { withServerTiming } from "@/lib/perf-server";
 
+export async function GET() {
+  return withServerTiming("api/compiler/run#GET", async () => {
+    return NextResponse.json(getSandboxCapabilities());
+  });
+}
 
 export async function POST(req: NextRequest) {
   return withServerTiming("api/compiler/run#POST", async () => {

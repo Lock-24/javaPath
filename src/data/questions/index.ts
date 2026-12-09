@@ -2,15 +2,23 @@ import type { Difficulty, Question, QuestionFormat } from "@/types";
 import { QUESTIONS_PART_1 } from "./part1";
 import { QUESTIONS_PART_2 } from "./part2";
 import { QUESTIONS_PART_3 } from "./part3";
+import { QUESTIONS_MOD_01_04 } from "./mod01-04";
+import { QUESTIONS_MOD_05_08 } from "./mod05-08";
+import { QUESTIONS_MOD_09_14 } from "./mod09-14";
 
 export const ALL_QUESTIONS: Question[] = [
   ...QUESTIONS_PART_1,
+  ...QUESTIONS_MOD_01_04,
   ...QUESTIONS_PART_2,
+  ...QUESTIONS_MOD_05_08,
   ...QUESTIONS_PART_3,
+  ...QUESTIONS_MOD_09_14,
 ];
 
+const QUESTION_MAP = new Map<string, Question>(ALL_QUESTIONS.map((q) => [q.id, q]));
+
 export function getQuestionById(id: string): Question | undefined {
-  return ALL_QUESTIONS.find((q) => q.id === id);
+  return QUESTION_MAP.get(id);
 }
 
 export function filterQuestions(filters: {
@@ -43,4 +51,3 @@ export function isCodingFormat(format: QuestionFormat): boolean {
     format === "REAL_WORLD"
   );
 }
-

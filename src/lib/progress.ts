@@ -3,7 +3,9 @@ import { dbAll, dbGet, dbRun } from "./db";
 import { CURRICULUM_MODULES, getAllTopics, getTopicById } from "@/data/curriculum";
 import { ALL_LESSONS, getLessonByTopicId } from "@/data/lessons";
 import { ALL_QUESTIONS, getQuestionById } from "@/data/questions";
-import type { Difficulty, Question, RecommendationItem, TopicPerformance } from "@/types";
+import { toPublicQuestion } from "./question-sanitizer";
+import type { PublicQuestion } from "./question-utils";
+import type { Difficulty, RecommendationItem, TopicPerformance } from "@/types";
 
 export function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
@@ -306,7 +308,7 @@ export async function getDailyChallengeForUser(
   prefetchedStats?: { totalAttempts: number; solvedAttempts: number }
 ): Promise<{
   date: string;
-  question: Question;
+  question: PublicQuestion;
   completed: boolean;
   xpAwarded: number;
 }> {
@@ -326,7 +328,7 @@ export async function getDailyChallengeForUser(
     const q = getQuestionById(existing.question_id) ?? ALL_QUESTIONS[0];
     return {
       date: today,
-      question: q,
+      question: toPublicQuestion(q),
       completed: Boolean(existing.completed),
       xpAwarded: Number(existing.xp_awarded || 0),
     };
@@ -373,7 +375,7 @@ export async function getDailyChallengeForUser(
 
   return {
     date: today,
-    question: chosen,
+    question: toPublicQuestion(chosen),
     completed: false,
     xpAwarded: 0,
   };

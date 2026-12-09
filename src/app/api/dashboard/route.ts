@@ -5,6 +5,7 @@ import { withServerTiming } from "@/lib/perf-server";
 import { CURRICULUM_MODULES } from "@/data/curriculum";
 import { ALL_LESSONS } from "@/data/lessons";
 import { ALL_QUESTIONS, getQuestionById } from "@/data/questions";
+import { toPublicQuestion } from "@/lib/question-sanitizer";
 import {
   computeRecommendationsFromState,
   computeTopicPerformanceFromAttempts,
@@ -92,6 +93,15 @@ export async function GET() {
           .map((a) => a.question_id)
       )
     );
+    const incorrectQuestions = incorrectQuestionIds.map((qid) => {
+      const q = getQuestionById(qid);
+      return {
+        id: qid,
+        title: q?.title ?? qid,
+        moduleId: q?.moduleId ?? "",
+        difficulty: q?.difficulty ?? "BEGINNER",
+      };
+    });
 
     const totalAttempts = attemptRows.length;
     const correctAttempts = attemptRows.filter((a) => Number(a.is_correct) === 1).length;
@@ -139,7 +149,7 @@ export async function GET() {
     const dailyChallenge = todayEntry
       ? {
           date: today,
-          question: getQuestionById(todayEntry.question_id) ?? ALL_QUESTIONS[0],
+          question: toPublicQuestion(getQuestionById(todayEntry.question_id) ?? ALL_QUESTIONS[0]),
           completed: Boolean(todayEntry.completed),
           xpAwarded: Number(todayEntry.xp_awarded || 0),
         }
@@ -186,6 +196,7 @@ export async function GET() {
       completedLessonIds: Array.from(completedLessonSet),
       solvedQuestionIds,
       incorrectQuestionIds,
+      incorrectQuestions,
       difficultyBreakdown,
       moduleProgress,
       topicPerformance,

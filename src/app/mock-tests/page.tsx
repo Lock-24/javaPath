@@ -4,9 +4,8 @@ import React, { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { ClipboardCheck, Clock, CheckCircle2, XCircle } from "lucide-react";
 import { CURRICULUM_MODULES } from "@/data/curriculum";
-import { isCodingFormat } from "@/data/questions";
+import { isCodingFormat, type PublicQuestion } from "@/lib/question-utils";
 import { invalidateTabCache } from "@/lib/tab-cache";
-import type { Question } from "@/types";
 
 const JavaEditor = dynamic(
   () => import("@/components/JavaEditor").then((m) => m.JavaEditor),
@@ -34,7 +33,7 @@ export default function MockTestsPage() {
   const [count, setCount] = useState(5);
   const [includeCoding, setIncludeCoding] = useState(true);
 
-  const [activeQuestions, setActiveQuestions] = useState<Question[]>([]);
+  const [activeQuestions, setActiveQuestions] = useState<PublicQuestion[]>([]);
   const [answers, setAnswers] = useState<
     Record<string, { selectedOptionIndex?: number; textAnswer?: string; code?: string }>
   >({});
@@ -86,7 +85,7 @@ export default function MockTestsPage() {
       }),
     });
     const data = await res.json();
-    const qs: Question[] = data.questions || [];
+    const qs: PublicQuestion[] = data.questions || [];
     const initialAns: Record<string, { code?: string }> = {};
     for (const q of qs) {
       if (isCodingFormat(q.format)) {

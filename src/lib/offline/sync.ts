@@ -7,7 +7,7 @@ import {
   removeQueuedSyncEvent,
 } from "./indexeddb";
 
-const CACHE_VERSION = "v1";
+const CACHE_VERSION = "v2";
 let syncInProgress = false;
 let swInitialized = false;
 
@@ -20,17 +20,38 @@ export async function cacheLearningResourcesOffline(): Promise<void> {
     const existingVer = await idbGet<string>("cached_version");
     if (existingVer === CACHE_VERSION) return;
 
-    const [{ CURRICULUM_MODULES }, { ALL_LESSONS }, { ALL_QUESTIONS }] = await Promise.all([
+    const [{ CURRICULUM_MODULES }, { ALL_LESSONS }, { ALL_QUESTIONS }, { isCodingFormat }] = await Promise.all([
       import("@/data/curriculum"),
       import("@/data/lessons"),
       import("@/data/questions"),
+      import("@/lib/question-utils"),
     ]);
+
+    const sanitizedQuestions = ALL_QUESTIONS.map((q) => ({
+      id: q.id,
+      moduleId: q.moduleId,
+      topicId: q.topicId,
+      difficulty: q.difficulty,
+      format: q.format,
+      title: q.title,
+      description: q.description,
+      codeSnippet: q.codeSnippet,
+      starterCode: q.starterCode,
+      options: q.options,
+      inputFormat: q.inputFormat,
+      outputFormat: q.outputFormat,
+      constraints: q.constraints,
+      sampleInput: isCodingFormat(q.format) ? q.sampleInput : "N/A",
+      sampleOutput: isCodingFormat(q.format) ? q.sampleOutput : "N/A",
+      xpReward: q.xpReward,
+      relatedConcepts: q.relatedConcepts,
+    }));
 
     await Promise.all([
       idbSet("cached_curriculum", CURRICULUM_MODULES),
       idbSet("cached_lessons", ALL_LESSONS),
-      idbSet("cached_questions", ALL_QUESTIONS),
-      idbSet("cached_version", CACHE_VERSION),
+      idbSet("cached_questions", sanitizedQuestions),
+      idbSet("cached_version", "v2"),
       idbSet("cached_at", new Date().toISOString()),
     ]);
   } catch {

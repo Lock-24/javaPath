@@ -3,21 +3,30 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { RotateCcw, AlertCircle, Bookmark, CheckCircle2, ClipboardCheck } from "lucide-react";
-import { getQuestionById } from "@/data/questions";
 import { getLessonById, getLessonByTopicId } from "@/data/lessons";
 import { fetchWithTabCache, getTabCache } from "@/lib/tab-cache";
+
+interface IncorrectQuestionSummary {
+  id: string;
+  title: string;
+  moduleId: string;
+  difficulty: string;
+}
 
 export default function RevisionCenterPage() {
   const cachedDash =
     typeof window !== "undefined"
       ? getTabCache<{
+          incorrectQuestions?: IncorrectQuestionSummary[];
           incorrectQuestionIds?: string[];
           completedLessonIds?: string[];
           weakTopics?: { topicId: string; topicTitle: string; accuracy: number; attempted: number }[];
         }>("dashboard", 120_000)
       : null;
 
-  const [incorrectIds, setIncorrectIds] = useState<string[]>(cachedDash?.incorrectQuestionIds ?? []);
+  const [incorrectQuestions, setIncorrectQuestions] = useState<IncorrectQuestionSummary[]>(
+    cachedDash?.incorrectQuestions ?? []
+  );
   const [completedLessonIds, setCompletedLessonIds] = useState<string[]>(
     cachedDash?.completedLessonIds ?? []
   );
@@ -32,6 +41,7 @@ export default function RevisionCenterPage() {
   useEffect(() => {
     Promise.all([
       fetchWithTabCache<{
+        incorrectQuestions?: IncorrectQuestionSummary[];
         incorrectQuestionIds?: string[];
         completedLessonIds?: string[];
         weakTopics?: { topicId: string; topicTitle: string; accuracy: number; attempted: number }[];
@@ -39,7 +49,13 @@ export default function RevisionCenterPage() {
       fetch("/api/bookmarks?type=QUESTION").then((r) => r.json()),
     ])
       .then(([dash, bm]) => {
-        if (Array.isArray(dash.incorrectQuestionIds)) setIncorrectIds(dash.incorrectQuestionIds);
+        if (Array.isArray(dash.incorrectQuestions)) {
+          setIncorrectQuestions(dash.incorrectQuestions);
+        } else if (Array.isArray(dash.incorrectQuestionIds)) {
+          setIncorrectQuestions(
+            dash.incorrectQuestionIds.map((id) => ({ id, title: id, moduleId: "", difficulty: "" }))
+          );
+        }
         if (Array.isArray(dash.completedLessonIds)) setCompletedLessonIds(dash.completedLessonIds);
         if (Array.isArray(dash.weakTopics)) setWeakTopics(dash.weakTopics);
         if (Array.isArray(bm.bookmarks)) setBookmarkedQuestions(bm.bookmarks);
@@ -78,28 +94,24 @@ export default function RevisionCenterPage() {
         <section className="p-5 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] space-y-3">
           <h2 className="font-bold text-sm flex items-center gap-2 text-rose-400">
             <AlertCircle className="w-4 h-4" />
-            <span>Incorrect Questions to Retry ({incorrectIds.length})</span>
+            <span>Incorrect Questions to Retry ({incorrectQuestions.length})</span>
           </h2>
-          {incorrectIds.length === 0 ? (
+          {incorrectQuestions.length === 0 ? (
             <p className="text-xs text-[var(--text-secondary)]">
               No unresolved incorrect questions! Great accuracy.
             </p>
           ) : (
             <div className="space-y-2">
-              {incorrectIds.map((qid) => {
-                const q = getQuestionById(qid);
-                if (!q) return null;
-                return (
-                  <Link
-                    key={qid}
-                    href={`/practice/${qid}`}
-                    className="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-secondary)] border border-rose-500/20 hover:border-rose-500/50 text-xs"
-                  >
-                    <span className="font-semibold">{q.title}</span>
-                    <span className="text-orange-400 font-semibold">Retry →</span>
-                  </Link>
-                );
-              })}
+              {incorrectQuestions.map((q) => (
+                <Link
+                  key={q.id}
+                  href={`/practice/${q.id}`}
+                  className="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-secondary)] border border-rose-500/20 hover:border-rose-500/50 text-xs"
+                >
+                  <span className="font-semibold">{q.title}</span>
+                  <span className="text-orange-400 font-semibold">Retry →</span>
+                </Link>
+              ))}
             </div>
           )}
         </section>

@@ -1,16 +1,18 @@
-"use client";
-
 import React from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
 import { getQuestionById } from "@/data/questions";
+import { getTopicQuestionNav, toPublicQuestion } from "@/lib/question-sanitizer";
 import { QuestionWorkspace } from "@/components/QuestionWorkspace";
 
-export default function PracticeQuestionPage() {
-  const params = useParams<{ questionId: string }>();
-  const question = getQuestionById(params.questionId);
+export default async function PracticeQuestionPage({
+  params,
+}: {
+  params: Promise<{ questionId: string }>;
+}) {
+  const { questionId } = await params;
+  const raw = getQuestionById(questionId);
 
-  if (!question) {
+  if (!raw) {
     return (
       <div className="p-8 text-center space-y-3">
         <h1 className="text-xl font-bold">Question Not Found</h1>
@@ -21,5 +23,8 @@ export default function PracticeQuestionPage() {
     );
   }
 
-  return <QuestionWorkspace question={question} mode="PRACTICE" />;
+  const publicQuestion = toPublicQuestion(raw);
+  const nav = getTopicQuestionNav(raw.topicId, raw.id);
+
+  return <QuestionWorkspace key={publicQuestion.id} question={publicQuestion} nav={nav} mode="PRACTICE" />;
 }

@@ -60,11 +60,19 @@ export async function POST(req: NextRequest) {
 
         const alreadySolved = Boolean(alreadySolvedRow);
         const isCorrect = evalResult.allPassed;
+        const hasTimeout = evalResult.results.some((r) => r.error?.includes("Time Limit Exceeded"));
+        const hasRuntimeErr = evalResult.results.some(
+          (r) => !r.passed && r.error && !r.error.includes("Time Limit Exceeded")
+        );
         const status = evalResult.compilationError
           ? "COMPILATION_ERROR"
           : isCorrect
             ? "ACCEPTED"
-            : "WRONG_ANSWER";
+            : hasTimeout
+              ? "TIME_LIMIT_EXCEEDED"
+              : hasRuntimeErr
+                ? "RUNTIME_ERROR"
+                : "WRONG_ANSWER";
 
         const subId = crypto.randomUUID();
         const dbWrites: Promise<void>[] = [
@@ -181,6 +189,7 @@ export async function POST(req: NextRequest) {
         status: isCorrect ? "ACCEPTED" : "WRONG_ANSWER",
         xpEarned,
         alreadySolved,
+        explanation: isCorrect ? question.detailedExplanation : undefined,
       });
     } catch (err) {
       return NextResponse.json(
