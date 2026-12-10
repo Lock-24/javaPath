@@ -323,104 +323,107 @@ async function cleanupSandboxDir(dir: string) {
   }
 }
 
-async function runViaRemoteSandboxService(
-  code: string,
-  stdin: string
-): Promise<JavaRunResult | null> {
-  const baseUrl = process.env.JAVA_SANDBOX_URL?.trim().replace(/\/+$/, "");
-  if (!baseUrl) return null;
+async function callRemoteSandbox<T>(
+  endpoint: "/run" | "/evaluate",
+  payload: Record<string, unknown>,
+  timeoutMs: number
+): Promise<{ data?: T; error?: string }> {
+  const rawBaseUrl = process.env.JAVA_SANDBOX_URL?.trim();
+  if (!rawBaseUrl) return {};
+
+  let baseUrl: string;
+  try {
+    const parsed = new URL(rawBaseUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { error: "JAVA_SANDBOX_URL must use http:// or https://." };
+    }
+    baseUrl = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return { error: "JAVA_SANDBOX_URL is not a valid URL." };
+  }
 
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (process.env.JAVA_SANDBOX_TOKEN?.trim()) {
-    headers.Authorization = `Bearer ${process.env.JAVA_SANDBOX_TOKEN.trim()}`;
+  const token = process.env.JAVA_SANDBOX_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 18_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${baseUrl}/run`, {
+    const res = await fetch(`${baseUrl}${endpoint}`, {
       method: "POST",
       headers,
       signal: controller.signal,
-      body: JSON.stringify({ code, stdin }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const msg = await res.text().catch(() => res.statusText);
-      return {
-        success: false,
-        stdout: "",
-        stderr: msg,
-        compilationError: `Remote Java Sandbox error (HTTP ${res.status}): ${msg}`,
-        runtimeError: null,
-        timedOut: false,
-        executionTimeMs: 0,
-      };
+      let msg = res.statusText;
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        const txt = await res.text().catch(() => "");
+        if (txt) msg = txt;
+      }
+      return { error: `Remote Java Sandbox error (HTTP ${res.status}): ${msg}` };
     }
-    return (await res.json()) as JavaRunResult;
+    return { data: (await res.json()) as T };
   } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return { error: "Remote Java Sandbox timed out before completing execution." };
+    }
     return {
-      success: false,
-      stdout: "",
-      stderr: err instanceof Error ? err.message : "Remote sandbox request failed",
-      compilationError: `Could not reach JAVA_SANDBOX_URL: ${
+      error: `Could not reach JAVA_SANDBOX_URL: ${
         err instanceof Error ? err.message : "network error"
       }`,
-      runtimeError: null,
-      timedOut: false,
-      executionTimeMs: 0,
     };
   } finally {
     clearTimeout(timer);
   }
 }
 
+async function runViaRemoteSandboxService(
+  code: string,
+  stdin: string
+): Promise<JavaRunResult | null> {
+  if (!process.env.JAVA_SANDBOX_URL?.trim()) return null;
+  const res = await callRemoteSandbox<JavaRunResult>("/run", { code, stdin }, 18_000);
+  if (res.error) {
+    return {
+      success: false,
+      stdout: "",
+      stderr: res.error,
+      compilationError: res.error,
+      runtimeError: null,
+      timedOut: false,
+      executionTimeMs: 0,
+    };
+  }
+  return res.data ?? null;
+}
+
 async function evaluateViaRemoteSandboxService(
   code: string,
   testCases: TestCase[]
 ): Promise<EvaluationResult | null> {
-  const baseUrl = process.env.JAVA_SANDBOX_URL?.trim().replace(/\/+$/, "");
-  if (!baseUrl) return null;
-
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (process.env.JAVA_SANDBOX_TOKEN?.trim()) {
-    headers.Authorization = `Bearer ${process.env.JAVA_SANDBOX_TOKEN.trim()}`;
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25_000);
-  try {
-    const res = await fetch(`${baseUrl}/evaluate`, {
-      method: "POST",
-      headers,
-      signal: controller.signal,
-      body: JSON.stringify({ code, testCases }),
-    });
-    if (!res.ok) {
-      const msg = await res.text().catch(() => res.statusText);
-      return {
-        allPassed: false,
-        passedCount: 0,
-        totalCount: testCases.length,
-        compilationError: `Remote Java Sandbox error (HTTP ${res.status}): ${msg}`,
-        results: [],
-        totalTimeMs: 0,
-      };
-    }
-    return (await res.json()) as EvaluationResult;
-  } catch (err) {
+  if (!process.env.JAVA_SANDBOX_URL?.trim()) return null;
+  const res = await callRemoteSandbox<EvaluationResult>(
+    "/evaluate",
+    { code, testCases },
+    25_000
+  );
+  if (res.error) {
     return {
       allPassed: false,
       passedCount: 0,
       totalCount: testCases.length,
-      compilationError: `Could not reach JAVA_SANDBOX_URL: ${
-        err instanceof Error ? err.message : "network error"
-      }`,
+      compilationError: res.error,
       results: [],
       totalTimeMs: 0,
     };
-  } finally {
-    clearTimeout(timer);
   }
+  return res.data ?? null;
 }
 
 async function runViaJudge0(code: string, stdin: string): Promise<JavaRunResult | null> {
@@ -639,6 +642,9 @@ export function getSandboxCapabilities(): {
   if (process.env.PISTON_API_URL?.trim()) {
     return { mode: "PISTON", available: true, detail: "Connected to Piston execution engine." };
   }
+  if (process.env.VERCEL === "1") {
+    return { mode: "UNAVAILABLE", available: false, detail: missingJdkMessage() };
+  }
   const jdk = resolveJdkBinaries();
   if (jdk) {
     return { mode: "LOCAL_JDK", available: true, detail: `Isolated local JDK (${jdk.javacPath}).` };
@@ -666,6 +672,19 @@ export async function runJavaCode(code: string, stdin = ""): Promise<JavaRunResu
     (await runViaJudge0(code, stdin)) ??
     (await runViaPiston(code, stdin));
   if (remoteResult) return remoteResult;
+
+  if (process.env.VERCEL === "1") {
+    const msg = missingJdkMessage();
+    return {
+      success: false,
+      stdout: "",
+      stderr: msg,
+      compilationError: msg,
+      runtimeError: null,
+      timedOut: false,
+      executionTimeMs: 0,
+    };
+  }
 
   const jdk = resolveJdkBinaries();
   if (!jdk) {
